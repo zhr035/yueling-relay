@@ -13,33 +13,81 @@ internal static class Program
     [STAThread]
     public static void Main(string[] args)
     {
+        using var activate = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\YueLingRelay.Desktop.Activate");
+        using var single = new Mutex(true, @"Local\YueLingRelay.Desktop.SingleInstance", out bool first);
+        if (!first) { activate.Set(); return; }
         var app = new Application();
         var window = new RelayWindow(args);
-        app.Run(window);
+        var wait = ThreadPool.RegisterWaitForSingleObject(activate,
+            (_, _) => app.Dispatcher.InvokeAsync(window.Restore), null, Timeout.Infinite, false);
+        try { app.Run(window); }
+        finally { wait.Unregister(null); single.ReleaseMutex(); }
     }
 }
 
-public sealed class RelayWindow : Window
+public sealed class RelayWindow : Window, IDesktopActions
 {
     private const string Host = "app.yuelingrelay.local";
-    private readonly WebView2 view = new() { DefaultBackgroundColor = System.Drawing.Color.FromArgb(7, 14, 25) };
+    private readonly WebView2 view = new() { DefaultBackgroundColor = System.Drawing.Color.FromArgb(11, 9, 23) };
     private readonly LoopbackProxyBridge proxy = new();
     private readonly CancellationTokenSource closing = new();
     private readonly HostBridge rpc;
     private readonly Uri page = new($"https://{Host}/index.html");
     private bool drained;
+    private bool exiting;
+    private readonly TrayService tray;
+    private readonly HashSet<Task> pending = [];
+
+    public void Restore()
+    {
+        if (closing.IsCancellationRequested) return;
+        Show();
+        if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+        Activate();
+        Topmost = true;
+        Topmost = false;
+        Focus();
+    }
+
+    public Task<string?> PickAsync(CancellationToken token) => Dispatcher.InvokeAsync(() =>
+    {
+        var dialog = new Microsoft.Win32.OpenFileDialog { Filter = "Application (*.exe)|*.exe", CheckFileExists = true };
+        return dialog.ShowDialog(this) == true ? dialog.FileName : null;
+    }, System.Windows.Threading.DispatcherPriority.Normal, token).Task;
+
+    public Task HideAsync(CancellationToken token) =>
+        Dispatcher.InvokeAsync(Hide, System.Windows.Threading.DispatcherPriority.Normal, token).Task;
+
+    public void CreateShortcut() => Shortcut.Create();
+    public void OpenFolder(string path)
+    {
+        using var explorer = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe"))
+            { UseShellExecute = false, ArgumentList = { path } });
+    }
+
+    private async Task<string> SendAsync(string message)
+    {
+        var task = rpc.DispatchAsync(message, closing.Token);
+        pending.Add(task);
+        try { return await task; }
+        finally { pending.Remove(task); }
+    }
 
     public RelayWindow(string[] args)
     {
         Title = "月玲灵枢 · YueLing Relay";
-        Width = 1160;
-        Height = 810;
+        Width = Math.Min(1160, SystemParameters.WorkArea.Width);
+        Height = Math.Min(810, SystemParameters.WorkArea.Height);
         MinWidth = 760;
         MinHeight = 600;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
-        Background = new SolidColorBrush(Color.FromRgb(7, 14, 25));
+        Background = new SolidColorBrush(Color.FromRgb(11, 9, 23));
         Content = view;
-        rpc = new(proxy, new InstallationDiscovery(), new WindowsEnvironmentInspector());
+        rpc = new(proxy, new InstallationDiscovery(), new WindowsEnvironmentInspector(), desktop: this);
+        Icon = System.Windows.Media.Imaging.BitmapFrame.Create(new Uri(Shortcut.IconPath));
+        tray = new TrayService(Restore, () => { exiting = true; Close(); }, () => proxy.Status,
+            () => rpc.Store.Current.UiPreferences.Language == "en-US", SendAsync);
 #if DEBUG
         int dev = Array.IndexOf(args, "--dev-url");
         if (dev >= 0 && dev + 1 < args.Length && Uri.TryCreate(args[dev + 1], UriKind.Absolute, out var url)
@@ -89,10 +137,11 @@ public sealed class RelayWindow : Window
         if (!Trusted(e.Source) || closing.IsCancellationRequested) return;
         try
         {
-            var json = await rpc.DispatchAsync(e.WebMessageAsJson, closing.Token);
+            var json = await SendAsync(e.WebMessageAsJson);
             if (!closing.IsCancellationRequested && Trusted(view.CoreWebView2.Source))
                 view.CoreWebView2.PostWebMessageAsJson(json);
         }
+        catch (OperationCanceledException) when (closing.IsCancellationRequested) { /* shutdown */ }
         catch (Exception ex) { System.Diagnostics.Trace.TraceError("WebView2 RPC: {0}", ex.GetType().Name); }
     }
 
@@ -101,8 +150,17 @@ public sealed class RelayWindow : Window
         if (drained) return;
         e.Cancel = true;
         if (closing.IsCancellationRequested) return;
+        if (!exiting && rpc.Store.Current.UiPreferences.MinimizeToTrayOnClose) { Hide(); return; }
+        if (proxy.Status.ActiveTunnels > 0 && MessageBox.Show(this,
+            rpc.Store.Current.UiPreferences.Language == "en-US" ? "Disconnect active tunnels and exit?" : "退出将断开活跃连接，确定退出吗？",
+            Title, MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
+        { exiting = false; return; }
+        tray.Dispose();
         closing.Cancel();
         await Task.Yield();
+        try { await Task.WhenAll(pending.ToArray()); }
+        catch (OperationCanceledException) when (closing.IsCancellationRequested) { /* shutdown */ }
+        catch (Exception ex) { System.Diagnostics.Trace.TraceError("RPC shutdown: {0}", ex.GetType().Name); }
         try { await proxy.DisposeAsync(); }
         catch (Exception ex) { System.Diagnostics.Trace.TraceError("Bridge stop: {0}", ex.GetType().Name); }
         view.Dispose();

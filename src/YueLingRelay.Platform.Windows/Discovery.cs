@@ -33,8 +33,8 @@ public sealed class CodexCliInstallationProvider : IInstallationProvider
 
 public static class LegacyUpstreamConfigDetector
 {
-    public static bool Exists => File.Exists(Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "CodexProxySwitcher", "settings.json"));
+    public static bool Exists => new[] { "CodexProxySwitcher", "CodexLauncher" }.Any(name => File.Exists(
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), name, "settings.json")));
 }
 
 public sealed class InstallationDiscovery : IInstallationDiscovery

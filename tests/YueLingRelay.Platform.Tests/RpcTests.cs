@@ -13,7 +13,8 @@ public sealed class RpcTests
     public async Task InvalidMethodsAndParametersNeverStartListener(string method, string parameter, string error)
     {
         await using var bridge = new LoopbackProxyBridge();
-        var host = new HostBridge(bridge, new InstallationDiscovery(), new WindowsEnvironmentInspector());
+        var host = new HostBridge(bridge, new InstallationDiscovery(), new WindowsEnvironmentInspector(),
+            new AtomicSettingsStore(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"))));
         string request = $$$"""{"jsonrpc":"2.0","id":42,"method":"{{{method}}}","params":{{{parameter}}}}""";
         using var response = JsonDocument.Parse(await host.DispatchAsync(request, default));
         var root = response.RootElement;

@@ -7,7 +7,7 @@ public sealed class ArchitectureTests
     {
         var assembly = typeof(RouteSnapshot).Assembly;
         Assert.DoesNotContain(assembly.GetReferencedAssemblies(), a =>
-            new[] { "Windows", "Presentation", "WebView2", "WPF" }.Any(n =>
+            new[] { "Windows", "Presentation", "WebView2", "WPF", "WinForms" }.Any(n =>
                 a.Name!.Contains(n, StringComparison.OrdinalIgnoreCase)));
     }
 
@@ -24,7 +24,7 @@ public sealed class ArchitectureTests
         {
             string source = System.Text.RegularExpressions.Regex.Replace(File.ReadAllText(file), @"\s+", "");
             foreach (string banned in new[] { "EnvironmentVariableTarget.User", "EnvironmentVariableTarget.Machine",
-                "SendMessageTimeout", "WM_SETTINGCHANGE", "SetEnvironmentVariable(", "GetProcessesByName(", ".Kill(" })
+                "SendMessageTimeout", "WM_SETTINGCHANGE", "SetEnvironmentVariable(", "GetProcessesByName(", ".Kill(", "setx.exe", "Registry.SetValue(", ".SetValue(", "WinInet.dll", "WinHttp.dll" })
                 Assert.DoesNotContain(banned, source, StringComparison.OrdinalIgnoreCase);
         }
     }

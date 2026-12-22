@@ -1,0 +1,50 @@
+namespace YueLingRelay.Core;
+
+public enum Theme { Dark, Light, System }
+public enum PersonaMode { Guardian, Professional }
+public sealed record UiPreferences(Theme Theme, string Language, PersonaMode PersonaMode, bool MinimizeToTrayOnClose)
+{
+    public static UiPreferences Default => new(Theme.Dark, "zh-CN", PersonaMode.Guardian, true);
+}
+
+public sealed record Profile(string Id, string Name, ProxyProtocol Protocol, string Host, int Port, string Notes)
+{
+    public static Profile Direct => new("direct", "Direct", ProxyProtocol.Direct, "", 0, "");
+
+    public void Validate()
+    {
+        if (this == Direct) return;
+        if (string.IsNullOrWhiteSpace(Id) || Id.Length > 64 || Id == "direct" ||
+            !Id.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_') ||
+            string.IsNullOrWhiteSpace(Name) || Name.Length > 96 || Notes is not { Length: <= 512 } ||
+            Host is not { Length: > 0 and <= 253 } || Host.Contains('@') || Protocol == ProxyProtocol.Direct ||
+            Name.Contains('@') || Notes.Contains('@'))
+            throw new ArgumentException("Invalid profile");
+        _ = new ProxyProfile(Protocol, Host, Port);
+    }
+}
+
+public sealed record RelaySettings(int SchemaVersion, UiPreferences UiPreferences, string ActiveProfileId,
+    Profile[] Profiles, string[] CustomInstallations)
+{
+    public static RelaySettings Default => new(1, UiPreferences.Default, "direct", [Profile.Direct], []);
+
+    public void Validate()
+    {
+        if (SchemaVersion != 1 || UiPreferences == null || UiPreferences.Language is not ("zh-CN" or "en-US") ||
+            !Enum.IsDefined(UiPreferences.Theme) || !Enum.IsDefined(UiPreferences.PersonaMode) ||
+            Profiles is not { Length: > 0 and <= 256 } || Profiles[0] != Profile.Direct ||
+            Profiles.Any(p => p == null) || Profiles.Select(p => p.Id).Distinct().Count() != Profiles.Length ||
+            !Profiles.Any(p => p.Id == ActiveProfileId) || CustomInstallations is not { Length: <= 128 } ||
+            CustomInstallations.Distinct(StringComparer.OrdinalIgnoreCase).Count() != CustomInstallations.Length)
+            throw new ArgumentException("Invalid settings");
+        foreach (var p in Profiles) p.Validate();
+    }
+}
+
+public sealed record SettingsWarning(string Code, string QuarantinePath, bool RestoredBackup);
+public sealed record SettingsResult(RelaySettings Settings, SettingsWarning? Warning);
+public sealed record Candidate(string Host, int Port, ProxyProtocol SuggestedProtocol, string ClientHint,
+    int LatencyMs, bool AlreadyImported);
+public sealed record LegacyPreview(string Source, bool Exists, Profile? Profile, string? CodexExePath,
+    bool Conflict, string? Warning);

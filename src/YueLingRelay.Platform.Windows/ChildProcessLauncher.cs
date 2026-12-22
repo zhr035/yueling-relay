@@ -1,10 +1,26 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Text;
 using YueLingRelay.Core;
 
 namespace YueLingRelay.Platform.Windows;
 
 public sealed class ChildProcessLauncher : IProcessLauncher
 {
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern uint GetShortPathName(string path, StringBuilder buffer, int length);
+
+    // CreateProcess with a null application name limits the first command-line token to MAX_PATH.
+    private static string LaunchPath(string path)
+    {
+        string full = Path.GetFullPath(path);
+        if (full.Length < 260) return full;
+        var buffer = new StringBuilder(32768);
+        string extended = full.StartsWith(@"\\?\", StringComparison.Ordinal) ? full : @"\\?\" + full;
+        if (GetShortPathName(extended, buffer, buffer.Capacity) is > 0 and < 260) return buffer.ToString();
+        throw new PathTooLongException("No short path available");
+    }
+
     public async Task<LaunchResult> LaunchAsync(LaunchRequest request, CancellationToken cancellationToken = default)
     {
         if (!Path.IsPathFullyQualified(request.Executable) ||
@@ -20,7 +36,24 @@ public sealed class ChildProcessLauncher : IProcessLauncher
         {
             return await Task.Run(async () =>
             {
-                var info = ChildEnvironmentBuilder.Build(request.Executable, request.Mode, request.Bridge);
+                string executable = LaunchPath(request.Executable);
+                var info = ChildEnvironmentBuilder.Build(executable, request.Mode, request.Bridge);
+                if (request.WorkingDirectory != null) info.WorkingDirectory = request.WorkingDirectory;
+                if (request.CliPath is { } cli)
+                {
+                    info.ArgumentList.Add("-NoProfile");
+                    info.ArgumentList.Add("-NoExit");
+                    info.ArgumentList.Add("-Command");
+                    info.ArgumentList.Add("& '" + cli.Replace("'", "''") + "'");
+                }
+                if (!request.CaptureUntilExit)
+                {
+                    token.ThrowIfCancellationRequested();
+                    using var child = Process.Start(info) ?? throw new InvalidOperationException("Launch failed");
+                    await Task.Delay(350, token);
+                    if (child.HasExited && child.ExitCode != 0) throw new InvalidOperationException("Launch failed");
+                    return new LaunchResult(child.Id, child.HasExited ? child.ExitCode : null, "", "");
+                }
                 info.RedirectStandardOutput = info.RedirectStandardError = true;
                 info.CreateNoWindow = true;
                 token.ThrowIfCancellationRequested();
@@ -29,18 +62,6 @@ public sealed class ChildProcessLauncher : IProcessLauncher
                 var stdout = ReadAsync(process.StandardOutput, capture.Token);
                 var stderr = ReadAsync(process.StandardError, capture.Token);
                 var exited = process.WaitForExitAsync(capture.Token);
-                if (!request.CaptureUntilExit)
-                {
-                    // A desktop app may remain running, or hand off to a registered instance.
-                    await Task.WhenAny(exited, Task.Delay(350, token));
-                    token.ThrowIfCancellationRequested();
-                    if (!process.HasExited)
-                    {
-                        await capture.CancelAsync();
-                        await Task.WhenAll(stdout, stderr);
-                        return new LaunchResult(process.Id, null, await stdout, await stderr);
-                    }
-                }
                 await Task.WhenAll(exited, stdout, stderr);
                 token.ThrowIfCancellationRequested();
                 if (process.ExitCode != 0) throw new InvalidOperationException($"Exit code {process.ExitCode}");

@@ -16,6 +16,9 @@ public enum ErrorCode
     YL2001 = 2001, // Discovery
     YL2002 = 2002, // Inspection
     YL3001 = 3001, // Bridge
+    YL3002 = 3002, // Unsupported upstream
+    YL3003 = 3003, // Missing installation
+    YL3004 = 3004, // Timeout
     YL3999 = 3999  // Unexpected host failure
 }
 
@@ -58,7 +61,7 @@ public sealed record BridgeStatus(string? Address, int ActiveTunnels, long Total
 public sealed record ProxyKeyState(string Key, bool Present, string? Hash);
 public sealed record EnvironmentSnapshot(ProxyKeyState[] Process, ProxyKeyState[] User, int HkcuWrites = 0);
 public sealed record LaunchRequest(string Executable, LaunchMode Mode, IPEndPoint? Bridge, TimeSpan Timeout,
-    bool CaptureUntilExit = false);
+    bool CaptureUntilExit = false, string? WorkingDirectory = null, string? CliPath = null);
 public sealed record LaunchResult(int Pid, int? ExitCode, string Stdout, string Stderr);
 
 public sealed record HostRpcRequest(string Jsonrpc, long Id, string Method, JsonElement Params);

@@ -8,6 +8,13 @@ namespace YueLingRelay.Platform.Windows;
 
 public sealed class MsixCodexInstallationProvider : IInstallationProvider
 {
+    public static bool IsTarget(string name, bool resource, bool bundle) =>
+        !resource && !bundle && name == "OpenAI.Codex";
+
+    public static AppInstallation[] Latest(IEnumerable<AppInstallation> installations) =>
+        installations.OrderByDescending(i => Version.Parse(i.Version!))
+            .DistinctBy(i => i.PackageFamilyName, StringComparer.OrdinalIgnoreCase).ToArray();
+
     public Task<IReadOnlyList<AppInstallation>> FindAsync(CancellationToken cancellationToken = default) =>
         Task.Run<IReadOnlyList<AppInstallation>>(() =>
         {
@@ -15,17 +22,24 @@ public sealed class MsixCodexInstallationProvider : IInstallationProvider
             var results = new List<AppInstallation>();
             var apps = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "Microsoft", "WindowsApps");
-            foreach (var package in manager.FindPackagesForUser(string.Empty, "OpenAI.Codex_2p2nqsd0c76g0"))
+            foreach (var package in manager.FindPackagesForUser(string.Empty))
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                if (package.IsResourcePackage || package.IsBundle || package.Id.Name != "OpenAI.Codex") continue;
+                if (!IsTarget(package.Id.Name, package.IsResourcePackage, package.IsBundle)) continue;
                 var id = package.Id;
                 var v = id.Version;
-                using var input = File.OpenRead(Path.Combine(package.InstalledLocation.Path, "AppxManifest.xml"));
-                results.Add(Parse(input, id.FamilyName, $"{v.Major}.{v.Minor}.{v.Build}.{v.Revision}", apps,
-                    package.SignatureKind == PackageSignatureKind.Store ? InstallationKind.MsixStore : InstallationKind.MsixOffline));
+                try
+                {
+                    using var input = File.OpenRead(Path.Combine(package.InstalledLocation.Path, "AppxManifest.xml"));
+                    results.Add(Parse(input, id.FamilyName, $"{v.Major}.{v.Minor}.{v.Build}.{v.Revision}", apps,
+                        package.SignatureKind == PackageSignatureKind.Store ? InstallationKind.MsixStore : InstallationKind.MsixOffline));
+                }
+                catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException or XmlException)
+                {
+                    System.Diagnostics.Trace.TraceWarning("Skipping unusable package: {0}", ex.GetType().Name);
+                }
             }
-            return results;
+            return Latest(results);
         }, cancellationToken).WaitAsync(TimeSpan.FromSeconds(10), cancellationToken);
 
     public static AppInstallation Parse(Stream manifest, string family, string version, string apps, InstallationKind kind)

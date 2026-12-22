@@ -4,7 +4,7 @@ export interface Status {
   totalConnections: number
   lastConnection: string | null
 }
-interface Installation {
+export interface Installation {
   kind: 'MsixStore' | 'MsixOffline' | 'CodexCli' | 'Portable' | 'StandaloneExe' | 'Custom'
   executable: string
   version?: string
@@ -19,19 +19,86 @@ export interface Scan {
   cliConfigExists: boolean
   legacyConfigExists: boolean
 }
-interface Key { key: string; present: boolean; hash: string | null }
-export interface Snapshot { process: Key[]; user: Key[]; hkcuWrites: number }
-interface Methods {
-  'system.getBootstrap': { app: string; bridge: Status }
-  'discovery.scan': Scan
-  'bridge.status': Status
-  'bridge.toggle': Status
-  'env.inspect': Snapshot
+interface Key {
+  key: string
+  present: boolean
+  hash: string | null
+}
+export interface Snapshot {
+  process: Key[]
+  user: Key[]
+  hkcuWrites: number
+}
+export type Mode = 'BridgeDirect' | 'BridgeProxy' | 'CleanLaunch' | 'FollowDefault'
+export type Prefs = {
+  theme: 'Dark' | 'Light' | 'System'
+  language: 'zh-CN' | 'en-US'
+  personaMode: 'Guardian' | 'Professional'
+  minimizeToTrayOnClose: boolean
+}
+export type Profile = {
+  id: string
+  name: string
+  protocol: 'Direct' | 'Http' | 'Https' | 'Socks5'
+  host: string
+  port: number
+  notes: string
+}
+export type Config = {
+  settings: { activeProfileId: string; uiPreferences: Prefs; profiles: Profile[]; customInstallations: string[] }
+  warning?: { code: string; quarantinePath: string; restoredBackup: boolean }
+}
+export type Legacy = {
+  source: string
+  exists: boolean
+  profile?: Profile
+  codexExePath?: string
+  conflict: boolean
+  warning?: string
+}
+export type Candidate = {
+  host: string
+  port: number
+  suggestedProtocol: Profile['protocol']
+  clientHint: string
+  latencyMs: number
+  alreadyImported: boolean
+}
+type Launch = { pid?: number; alreadyRunning: boolean }
+type Methods = {
+  'system.getBootstrap': [undefined, { app: string; bridge: Status; config: Config }]
+  'discovery.scan': [undefined, Scan]
+  'discovery.pickExecutable': [undefined, { path?: string }]
+  'discovery.addCustom': [{ path: string }, Config]
+  'discovery.removeCustom': [{ path: string }, Config]
+  'bridge.status': [undefined, Status]
+  'bridge.toggle': [{ enabled: boolean }, Status]
+  'env.inspect': [undefined, Snapshot]
+  'settings.get': [undefined, Config]
+  'settings.update': [Prefs, Config]
+  'profiles.list': [undefined, Profile[]]
+  'profiles.save': [Profile, Config]
+  'profiles.delete': [{ id: string }, Config]
+  'profiles.activate': [{ id: string }, Config]
+  'profiles.testTcp': [{ id: string }, { latencyMs: number }]
+  'profiles.scanLocal': [undefined, Candidate[]]
+  'legacy.preview': [undefined, Legacy[]]
+  'legacy.import': [{ source: string }, Config]
+  'launch.start': [{ mode: Mode; target?: string }, Launch]
+  'launch.startCli': [{ mode: Mode; workingDirectory?: string; target?: string }, Launch]
+  'launch.createShortcut': [undefined, boolean]
+  'shell.openConfigDir': [undefined, boolean]
+  'window.hideToTray': [undefined, boolean]
 }
 type Method = keyof Methods
-interface Response { id: number; jsonrpc: '2.0'; result?: Methods[Method]; error?: { data: string; message: string } }
+interface Response {
+  id: number
+  jsonrpc: '2.0'
+  result?: unknown
+  error?: { data: string }
+}
 interface WebView {
-  postMessage(request: { jsonrpc: '2.0'; id: number; method: Method; params?: { enabled: boolean } }): void
+  postMessage(request: { jsonrpc: '2.0'; id: number; method: Method; params?: unknown }): void
   addEventListener(type: 'message', callback: (event: MessageEvent<Response>) => void): void
 }
 const host = (window as Window & { chrome?: { webview?: WebView } }).chrome?.webview
@@ -42,40 +109,126 @@ host?.addEventListener('message', ({ data }) => {
   if (data.jsonrpc === '2.0') pending.get(data.id)?.(data)
 })
 
-const keys = ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY'].map(key => ({ key, present: false, hash: null }))
+const keys = ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY'].map((key) => ({
+  key,
+  present: false,
+  hash: null,
+}))
 const mock: Status = { address: null, activeTunnels: 0, totalConnections: 0, lastConnection: null }
-const sample: Scan = {
-  installations: [
-    { kind: 'MsixStore', executable: 'app/ChatGPT.exe', version: '26.1215.9514.0',
-      packageFamilyName: 'OpenAI.Codex_2p2nqsd0c76g0', executionAlias: 'chatgpt-desktop.exe',
-      capabilities: { supportsAliasLaunch: true, supportsExeLaunch: false } },
-    ...['cmd', 'ps1'].map(ext => ({ kind: 'CodexCli' as const, executable: '%APPDATA%\\npm\\codex.' + ext,
-      capabilities: { supportsAliasLaunch: false, supportsExeLaunch: false } })),
-  ], cliConfigExists: true, legacyConfigExists: true,
+export const initial: Config = {
+  settings: {
+    activeProfileId: 'direct',
+    uiPreferences: {
+      theme: 'Dark',
+      language: 'zh-CN',
+      personaMode: 'Guardian',
+      minimizeToTrayOnClose: true,
+    },
+    profiles: [{ id: 'direct', name: 'Direct', host: '', port: 0, protocol: 'Direct', notes: '' }],
+    customInstallations: [],
+  },
 }
-
-export function rpc<M extends Method>(method: M,
-  ...args: M extends 'bridge.toggle' ? [{ enabled: boolean }] : []): Promise<Methods[M]> {
-  if (!host) {
-    if (method === 'bridge.toggle') mock.address = args[0]?.enabled ? '127.0.0.1:52160' : null
-    const fallback: Methods = {
-      'system.getBootstrap': { app: 'YueLing Relay', bridge: { ...mock } },
-      'discovery.scan': sample, 'bridge.status': { ...mock }, 'bridge.toggle': { ...mock },
-      'env.inspect': { process: keys, user: keys, hkcuWrites: 0 },
-    }
-    return Promise.resolve(fallback[method])
+const config = structuredClone(initial)
+const custom = 'C:\\Demo\\Portable.exe'
+function simulate(method: Method, params: unknown) {
+  const s = config.settings
+  const p = params as Profile & Prefs & { enabled: boolean; path: string }
+  switch (method) {
+    case 'system.getBootstrap':
+      return { app: 'YueLing Relay', bridge: mock, config }
+    case 'bridge.toggle':
+      mock.address = p.enabled ? '127.0.0.1:52160' : null
+      return mock
+    case 'bridge.status':
+      return mock
+    case 'env.inspect':
+      return { process: keys, user: keys, hkcuWrites: 0 }
+    case 'profiles.scanLocal':
+      return [
+        {
+          host: '127.0.0.1',
+          port: 7897,
+          suggestedProtocol: 'Http',
+          clientHint: 'Clash Verge',
+          latencyMs: 1,
+          alreadyImported: false,
+        },
+      ]
+    case 'profiles.testTcp':
+      return { latencyMs: 1 }
+    case 'profiles.list':
+      return s.profiles
+    case 'profiles.save':
+      s.profiles = [...s.profiles.filter((i) => i.id !== p.id), p]
+      break
+    case 'profiles.delete':
+      s.profiles = s.profiles.filter((i) => i.id !== p.id)
+      if (s.activeProfileId === p.id) s.activeProfileId = 'direct'
+      break
+    case 'profiles.activate':
+      s.activeProfileId = p.id
+      break
+    case 'settings.update':
+      s.uiPreferences = p
+      break
+    case 'discovery.pickExecutable':
+      return { path: custom }
+    case 'discovery.addCustom':
+      s.customInstallations = [custom]
+      break
+    case 'discovery.removeCustom':
+      s.customInstallations = []
+      break
+    case 'discovery.scan':
+      return {
+        installations: [
+          {
+            kind: 'MsixStore',
+            executable: 'app/ChatGPT.exe',
+            version: '26.1215.9514.0',
+            packageFamilyName: 'OpenAI.Codex_demo',
+            executionAlias: 'chatgpt-desktop.exe',
+            capabilities: { supportsAliasLaunch: true },
+          },
+          ...[...s.customInstallations, 'C:\\Demo\\codex.cmd'].map((executable) => ({
+            executable,
+            kind: executable === custom ? 'Custom' : 'CodexCli',
+            capabilities: { supportsExeLaunch: true },
+          })),
+        ],
+        cliConfigExists: true,
+      }
+    case 'legacy.preview':
+      return [{ source: '%APPDATA%\\CodexProxySwitcher\\settings.json', exists: false }]
+    case 'launch.start':
+    case 'launch.startCli':
+      return { pid: 1234, alreadyRunning: false }
+    case 'window.hideToTray':
+    case 'launch.createShortcut':
+    case 'shell.openConfigDir':
+      return true
   }
+  return config
+}
+export function rpc<M extends Method>(
+  method: M,
+  ...args: Methods[M][0] extends undefined ? [] : [Methods[M][0]]
+): Promise<Methods[M][1]> {
+  if (!host) return Promise.resolve(structuredClone(simulate(method, args[0])) as Methods[M][1])
   const requestId = ++id
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => {
-      pending.delete(requestId)
-      reject(new Error('宿主响应超时'))
-    }, 13000)
-    pending.set(requestId, reply => {
+    const timer = setTimeout(
+      () => {
+        pending.delete(requestId)
+        reject(new Error('YL3004'))
+      },
+      method === 'discovery.pickExecutable' ? 181000 : 16000,
+    )
+    pending.set(requestId, (reply) => {
       clearTimeout(timer)
       pending.delete(requestId)
-      if (reply.error || !reply.result) reject(new Error(reply.error?.data ?? '响应异常'))
-      else resolve(reply.result as Methods[M])
+      if (reply.error || reply.result === undefined) reject(new Error(reply.error?.data ?? 'YL3999'))
+      else resolve(reply.result as Methods[M][1])
     })
     host.postMessage({ jsonrpc: '2.0', id: requestId, method, params: args[0] })
   })
