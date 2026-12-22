@@ -10,11 +10,14 @@ internal sealed class TrayService : IDisposable
     private readonly NotifyIcon notify = new();
     private readonly ContextMenuStrip menu = new();
 
+    private readonly System.Windows.Forms.Timer refresh = new() { Interval = 5000 };
+
     public void Alert(CageEvent item) => notify.ShowBalloonTip(10000, "YL3020 · Cage Guard",
         $"{item.Reason} · {item.ClosedConnections} tunnels closed / 已切断", ToolTipIcon.Error);
 
     public TrayService(Action restore, Action exit, Func<BridgeStatus> status, Func<RelaySettings> settings,
-        Func<string, Task<string>> send, Func<CageStatus> cage, Func<AppInstallation[]> apps)
+        Func<string, Task<string>> send, Func<CageStatus> cage, Func<AppInstallation[]> apps,
+        Func<bool> anyTripped, Func<int> oldConnections)
     {
         string T(string zh, string en) => settings().UiPreferences.Language == "en-US" ? en : zh;
         async void Run(string method, object parameters)
@@ -47,8 +50,8 @@ internal sealed class TrayService : IDisposable
         state.Enabled = false;
         var guard = menu.Items.Add("");
         guard.Enabled = false;
-        var panic = menu.Items.Add("", null, (_, _) => Run("cage.panicTrip", new { }));
-        var reset = menu.Items.Add("", null, (_, _) => Run("cage.resetBreaker", new { acceptNewIp = false }));
+        var panic = menu.Items.Add("", null, (_, _) => Run("channels.panicTrip", new { }));
+        var reset = menu.Items.Add("", null, (_, _) => Run("channels.resetBreaker", new { acceptNewIp = false }));
         var open = menu.Items.Add("", null, (_, _) => restore());
         var toggle = menu.Items.Add("", null, (_, _) => Run("bridge.toggle", new { enabled = status().Address == null }));
         menu.Items.Add(new ToolStripSeparator());
@@ -74,16 +77,15 @@ internal sealed class TrayService : IDisposable
                 nodes.DropDownItems.Add(item);
             }
             reconnect.Text = T("重连旧连接", "Reconnect old tunnels");
-            reconnect.Enabled = current.OldGenerationTunnels > 0;
+            reconnect.Enabled = oldConnections() > 0;
             open.Text = T("打开月玲灵枢", "Open YueLing Relay");
             toggle.Text = current.Address == null ? T("启动本地代理桥", "Start bridge") : T("停止本地代理桥", "Stop bridge");
             var locked = cage().State == CageState.Tripped;
-            guard.Text = T("结界守卫", "Cage Guard") + " · " + (locked ? T("熔断中", "Locked") :
-                cage().State == CageState.Clear ? T("正常", "Clear") : cage().State.ToString());
+            guard.Text = notify.Text;
             panic.Text = T("紧急熔断 AI 连接", "Lock AI connections");
-            panic.Enabled = !locked;
+            panic.Enabled = true;
             reset.Text = T("复检出口并解锁", "Verify and unlock");
-            reset.Enabled = locked;
+            reset.Enabled = anyTripped();
             launch.Text = T("启动 AI 应用", "Launch AI");
             launch.Enabled = !locked;
             while (launch.DropDownItems.Count > 0) launch.DropDownItems[0].Dispose();
@@ -97,12 +99,39 @@ internal sealed class TrayService : IDisposable
             launch.DropDownItems.Add(T("重新扫描", "Rescan"), null, (_, _) => Run("discovery.scan", new { }));
             quit.Text = T("彻底退出", "Exit");
         };
+        bool refreshing = false;
+        async void Refresh(object? sender, EventArgs args)
+        {
+            if (refreshing) return;
+            refreshing = true;
+            try
+            {
+                int[] counts = new int[4];
+                if (apps().Length > 0 || settings().ClientChannels.Length > 0)
+                {
+                    using var response = JsonDocument.Parse(await send("""{"jsonrpc":"2.0","id":1,"method":"channels.list"}"""));
+                    if (!refresh.Enabled) return;
+                    foreach (var item in response.RootElement.GetProperty("result").EnumerateArray())
+                        counts[(int)Enum.Parse<ProtectionLevel>(item.GetProperty("protection").GetString()!)]++;
+                }
+                var prefix = anyTripped() ? T("已熔断", "Tripped") : "YueLing Relay";
+                notify.Text = $"{prefix} · " + T($"已验证 {counts[0]} / 未验证 {counts[1]} / 已熔断 {counts[2]} / 不受保护 {counts[3]}",
+                    $"Verified {counts[0]} / Unverified {counts[1]} / Tripped {counts[2]} / Unprotected {counts[3]}");
+            }
+            catch (OperationCanceledException) { System.Diagnostics.Trace.TraceInformation("Tray refresh cancelled"); }
+            catch (Exception e) { System.Diagnostics.Trace.TraceError("Tray refresh: {0}", e.GetType().Name); }
+            finally { refreshing = false; }
+        }
+        refresh.Tick += Refresh;
+        refresh.Start();
+        Refresh(null, EventArgs.Empty);
         notify.ContextMenuStrip = menu;
         notify.Visible = true;
     }
 
     public void Dispose()
     {
+        refresh.Dispose();
         notify.Visible = false;
         notify.Dispose();
         menu.Dispose();

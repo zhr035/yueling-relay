@@ -33,7 +33,8 @@ public sealed class RelayWindow : Window, IDesktopActions
     private readonly WebView2 view = new() { DefaultBackgroundColor = System.Drawing.Color.FromArgb(11, 9, 23) };
     private readonly LoopbackProxyBridge proxy;
     private readonly string dataRoot;
-    private readonly RouteSnapshotStore routes = new();
+    private readonly WindowsSystemEventSource systemEvents = new();
+    private readonly AppBridgePool pool;
     private readonly CancellationTokenSource closing = new();
     private readonly HostBridge rpc;
     private readonly CageSentinel cage;
@@ -76,6 +77,21 @@ public sealed class RelayWindow : Window, IDesktopActions
         return dialog.ShowDialog(this) == true ? dialog.FileName : null;
     }, System.Windows.Threading.DispatcherPriority.Normal, token).Task;
 
+    public Task<string?> PickSaveJsonAsync(string suggestedFileName, CancellationToken token) => Dispatcher.InvokeAsync(() =>
+    {
+        var dialog = new Microsoft.Win32.SaveFileDialog
+        {
+            Filter = "JSON (*.json)|*.json", DefaultExt = ".json", FileName = suggestedFileName, OverwritePrompt = true
+        };
+        return dialog.ShowDialog(this) == true ? dialog.FileName : null;
+    }, System.Windows.Threading.DispatcherPriority.Normal, token).Task;
+
+    public Task<string?> PickOpenJsonAsync(CancellationToken token) => Dispatcher.InvokeAsync(() =>
+    {
+        var dialog = new Microsoft.Win32.OpenFileDialog { Filter = "JSON (*.json)|*.json", CheckFileExists = true };
+        return dialog.ShowDialog(this) == true ? dialog.FileName : null;
+    }, System.Windows.Threading.DispatcherPriority.Normal, token).Task;
+
     public Task HideAsync(CancellationToken token) =>
         Dispatcher.InvokeAsync(Hide, System.Windows.Threading.DispatcherPriority.Normal, token).Task;
 
@@ -108,18 +124,19 @@ public sealed class RelayWindow : Window, IDesktopActions
         dataRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "YueLingRelay");
         if (args.Contains("--isolated")) dataRoot = Path.Combine(dataRoot, "Isolated");
         var credentials = new DpapiCredentialStore(Path.Combine(dataRoot, "secrets"));
-        var connector = new CompositeUpstreamConnector(credentials);
-        proxy = new(routes, connector);
-        cage = new(proxy, new HttpEgressProbe(connector));
-        cage.Alert += item =>
+        var settingsStore = new AtomicSettingsStore(Path.Combine(dataRoot, "config"));
+        var connector = new CompositeUpstreamConnector(new ConfiguredCredentials(settingsStore, credentials));
+        pool = new(connector, events: systemEvents);
+        proxy = pool.GlobalBridge;
+        cage = pool.GlobalCage;
+        pool.Alert += item =>
         {
-            Dispatcher.InvokeAsync(() => { if (!closing.IsCancellationRequested) tray?.Alert(item); });
             System.Diagnostics.Trace.TraceWarning("YL3020 {0} closed={1}", item.Reason, item.ClosedConnections);
-            new RedactingLogStore(Path.Combine(dataRoot, "logs")).Append($"YL3020 {item.Reason} closed={item.ClosedConnections}");
+            Dispatcher.InvokeAsync(() => OnAlert(item));
         };
-        rpc = new(proxy, new InstallationDiscovery(), new WindowsEnvironmentInspector(), new AtomicSettingsStore(Path.Combine(dataRoot, "config")),
+        rpc = new(proxy, new InstallationDiscovery(), new WindowsEnvironmentInspector(), settingsStore,
             this, credentials: credentials, tester: new UpstreamHandshakeTester(connector), root: dataRoot,
-            sentinel: cage, repairer: TransactionalEnvironmentRepairer.Create(dataRoot),
+            pool: pool, repairer: TransactionalEnvironmentRepairer.Create(dataRoot),
             applyHotkeys: keys => Dispatcher.InvokeAsync(() => hotkeys!.Apply(keys)).Task);
         Icon = System.Windows.Media.Imaging.BitmapFrame.Create(new Uri(Shortcut.IconPath));
 #if DEBUG
@@ -132,6 +149,17 @@ public sealed class RelayWindow : Window, IDesktopActions
         Closing += Shutdown;
     }
 
+    private async void OnAlert(CageEvent item)
+    {
+        if (closing.IsCancellationRequested) return;
+        var log = Task.Run(() => new RedactingLogStore(Path.Combine(dataRoot, "logs"))
+            .Append($"YL3020 {item.Reason} closed={item.ClosedConnections}"));
+        pending.Add(log);
+        try { tray?.Alert(item); await log; }
+        catch (Exception ex) { System.Diagnostics.Trace.TraceError("Cage alert: {0}", ex.GetType().Name); }
+        finally { pending.Remove(log); }
+    }
+
     private bool Trusted(string url) => Uri.TryCreate(url, UriKind.Absolute, out var uri)
         && uri.Scheme == page.Scheme && uri.Authority == page.Authority && uri.UserInfo.Length == 0;
 
@@ -141,8 +169,7 @@ public sealed class RelayWindow : Window, IDesktopActions
         {
             var settings = (await rpc.Store.GetAsync(closing.Token)).Settings;
             if (closing.IsCancellationRequested) return;
-            routes.Exchange(settings.Snapshot() with { Generation = 1 });
-            cage.UpdatePolicy(settings.CagePolicy);
+            await pool.SyncSettingsAsync(settings, SwitchMode.Graceful, closing.Token);
             hotkeys = new((System.Windows.Interop.HwndSource)PresentationSource.FromVisual(this),
                 () => { if (IsVisible && WindowState != WindowState.Minimized) Hide(); else Restore(); }, ToggleBridge);
             try { hotkeys.Apply(settings.Hotkeys); }
@@ -152,7 +179,8 @@ public sealed class RelayWindow : Window, IDesktopActions
                 System.Diagnostics.Trace.TraceWarning("YL4002");
             }
             tray = new TrayService(Restore, () => { exiting = true; Close(); }, () => proxy.Status,
-                () => rpc.Store.Current, SendAsync, () => cage.Status, () => rpc.Discovered);
+                () => rpc.Store.Current, SendAsync, () => cage.Status, () => rpc.Discovered,
+                () => pool.AnyTripped, () => pool.GetCombinedConnectionsSnapshot().OldGenerationCount);
             var data = Path.Combine(dataRoot, "WebView2");
             var environment = await CoreWebView2Environment.CreateAsync(userDataFolder: data);
             if (closing.IsCancellationRequested) return;
@@ -200,7 +228,7 @@ public sealed class RelayWindow : Window, IDesktopActions
         e.Cancel = true;
         if (closing.IsCancellationRequested) return;
         if (!exiting && rpc.Store.Current.UiPreferences.MinimizeToTrayOnClose) { Hide(); return; }
-        if (proxy.Status.ActiveTunnels > 0 && MessageBox.Show(this,
+        if (pool.GetCombinedConnectionsSnapshot().ActiveCount > 0 && MessageBox.Show(this,
             rpc.Store.Current.UiPreferences.Language == "en-US" ? "Disconnect active tunnels and exit?" : "退出将断开活跃连接，确定退出吗？",
             Title, MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
         { exiting = false; return; }
@@ -210,9 +238,9 @@ public sealed class RelayWindow : Window, IDesktopActions
         try { await Task.WhenAll(pending.ToArray()); }
         catch (OperationCanceledException) when (closing.IsCancellationRequested) { /* shutdown */ }
         catch (Exception ex) { System.Diagnostics.Trace.TraceError("RPC shutdown: {0}", ex.GetType().Name); }
-        await cage.DisposeAsync();
-        try { await proxy.DisposeAsync(); }
+        try { await pool.DisposeAsync(); }
         catch (Exception ex) { System.Diagnostics.Trace.TraceError("Bridge stop: {0}", ex.GetType().Name); }
+        finally { systemEvents.Dispose(); }
         hotkeys?.Dispose();
         view.Dispose();
         drained = true;

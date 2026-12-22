@@ -31,6 +31,26 @@ public sealed class ArchitectureTests
     }
 
     [Fact]
+    // Static guard against direct source references only. Runtime access and data flow
+    // are covered separately by isolated file, canary and RPC tests.
+    public void ProductionSourceCannotReferenceAiCredentialFiles()
+    {
+        var root = new DirectoryInfo(AppContext.BaseDirectory);
+        while (!File.Exists(Path.Combine(root.FullName, "YueLingRelay.slnx")))
+            root = root.Parent ?? throw new DirectoryNotFoundException();
+        string src = Path.Combine(root.FullName, "src");
+        foreach (var file in Directory.EnumerateFiles(src, "*", SearchOption.AllDirectories))
+        {
+            if (Path.GetRelativePath(src, file).Split(Path.DirectorySeparatorChar).Any(s => s is "bin" or "obj")) continue;
+            var text = File.ReadAllText(file);
+            if (Path.GetFileName(file) == "LocalAiUsageScanner.cs")
+                Assert.DoesNotMatch(@"\.\s*GetString\s*\(", text);
+            foreach (var name in new[] { "auth.json", ".credentials.json", "oauth_creds.json", "google_accounts.json" })
+                Assert.DoesNotContain(name, text, StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
+    [Fact]
     public void ProductionSourceCannotWriteGlobalEnvironment()
     {
         var root = new DirectoryInfo(AppContext.BaseDirectory);

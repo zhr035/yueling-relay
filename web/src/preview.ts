@@ -1,0 +1,713 @@
+import type {
+  Config,
+  Methods,
+  Backup,
+  Connection,
+  Channel,
+  ChannelConfig,
+  Cage,
+  Identity,
+  Reason,
+  Status,
+  Plan,
+  Draft,
+  Policy,
+  Prefs,
+  Hotkeys,
+  Rule,
+  Group,
+  Report,
+} from './rpc'
+import { today, demoPlans, scanUsage, shift } from './previewUsage'
+import { version, installations, custom, diagnose } from './previewData'
+const keys = ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY'].map((key) => ({
+  key,
+  present: false,
+  hash: null,
+}))
+
+const now = () => new Date().toISOString()
+function check(sg = false): Identity {
+  return {
+    exitIp: sg ? '203.0.113.18' : '198.51.100.24',
+    countryCode: sg ? 'SG' : 'JP',
+    region: sg ? 'Singapore' : 'Tokyo',
+    asn: 'AS64496',
+    organization: 'Demo Edge',
+    checkedAtUtc: now(),
+    directLeak: false,
+    directIp: null,
+  }
+}
+function guard(): Cage {
+  return {
+    state: 'Clear',
+    tripReason: 'None',
+    lastCheck: check(),
+    baseline: check(),
+    totalTrips: 0,
+    lastTrippedAtUtc: null,
+    consecutiveFailures: 0,
+    recentEvents: [],
+  }
+}
+export function createPreview(initial: Config, fresh = false) {
+  const config = structuredClone(initial),
+    s = config.settings
+  const apps = () => installations(s.customInstallations.includes(custom))
+  s.profiles.push(
+    { id: 'tokyo', name: 'Tokyo Edge', protocol: 'Https', host: '198.51.100.24', port: 8443, notes: '' },
+    { id: 'sg', name: 'Singapore Low-Latency', protocol: 'Socks5', host: '203.0.113.18', port: 1080, notes: '' },
+    { id: 'local', name: 'Local Clash', protocol: 'Http', host: '127.0.0.1', port: 7890, notes: '' },
+  )
+  s.activeProfileId = 'tokyo'
+  s.cagePolicy.enabled = true
+  s.subscriptions = demoPlans()
+  s.clientChannels = apps().map((app, i) => ({
+    appKey: app.appKey,
+    vendor: app.vendor,
+    displayName: app.displayName!,
+    isolateBridge: true,
+    profileId: ['tokyo', 'sg', 'local', null, 'tokyo'][i],
+    useGlobalRules: false,
+    cageGuardEnabled: true,
+  }))
+  // The setup URL exercises the same first-run gate as a clean installation.
+  if (fresh) Object.assign(s, structuredClone(initial.settings))
+  const global = guard()
+  if (fresh) Object.assign(global, { state: 'Disabled', lastCheck: null, baseline: null })
+  if (!fresh)
+    for (const reason of ['SystemResumed', 'NetworkChanged'] as const)
+      global.recentEvents.push({
+        timestampUtc: new Date(Date.now() - (global.recentEvents.length + 1) * 3600000).toISOString(),
+        reason,
+        state: 'Armed',
+        previousIp: '198.51.100.24',
+        currentIp: null,
+        countryCode: null,
+        closedConnections: 1,
+        summary: reason,
+      })
+  const guards = new Map([['global', global]])
+  const generations = new Map<string, number>()
+  const gen = (key: string) => generations.get(key) ?? 3
+  const external = fresh ? null : apps()[3].appKey
+  const managed = new Set(
+    apps()
+      .filter((_, i) => !fresh && i < 3)
+      .map((a) => a.appKey),
+  )
+  const bypass = new Set<string>()
+  let online = !fresh
+  const globalAddress = () => (online ? '127.0.0.1:52160' : null)
+  const active: Connection[] = [],
+    recent: Connection[] = []
+  const laneConfig = (key: string) => s.clientChannels.find((c) => c.appKey === key)
+  const profile = (key: string) =>
+    s.profiles.find((p) => p.id === (laneConfig(key)?.profileId ?? s.activeProfileId))!
+  function lane(key: string) {
+    if (!guards.has(key)) {
+      if (!laneConfig(key)?.isolateBridge) throw Error('YL1001')
+      const c = guard()
+      c.lastCheck = c.baseline = check(profile(key).id === 'sg')
+      if (!s.cagePolicy.enabled || !laneConfig(key)?.cageGuardEnabled) c.state = 'Disabled'
+      guards.set(key, c)
+    }
+    return guards.get(key)!
+  }
+  if (!fresh) {
+    const sample = lane(apps()[1].appKey)
+    sample.state = 'Armed'
+    sample.tripReason = 'NetworkChanged'
+  }
+  function snapshot(key?: string) {
+    const filter = (r: Connection) => !key || r.appKey === key
+    const records = active.filter(filter),
+      past = recent.filter(filter)
+    return {
+      currentGeneration: gen(key ?? 'global'),
+      active: records,
+      recent: past,
+      activeCount: records.length,
+      oldGenerationCount: records.filter((x) => x.generation !== gen(x.appKey)).length,
+      totalBytesSent: [...records, ...past].reduce((v, r) => v + r.bytesSent, 0),
+      totalBytesReceived: [...records, ...past].reduce((v, r) => v + r.bytesReceived, 0),
+    }
+  }
+  function status(key = 'global'): Status {
+    const rows = snapshot(key),
+      node = profile(key)
+    const address =
+      key === 'global' ? globalAddress() : '127.0.0.1:' + (53210 + apps().findIndex((a) => a.appKey === key))
+    return {
+      generation: gen(key),
+      activeProfileId: node.id,
+      activeProfileName: node.name,
+      activeProtocol: node.protocol,
+      bindingState: !address ? 'Unbound' : rows.activeCount ? 'Bound' : 'Listening',
+      enabledRules: s.rules.filter((x) => x.enabled).length,
+      oldGenerationTunnels: rows.oldGenerationCount,
+      bytesSent: rows.totalBytesSent,
+      bytesReceived: rows.totalBytesReceived,
+      address,
+      activeTunnels: rows.activeCount,
+      totalConnections: rows.activeCount + rows.recent.length,
+      lastConnection: null,
+      lastErrorCode: null,
+    }
+  }
+  function channels(): Channel[] {
+    return apps().map((a, i) => {
+      const cfg = laneConfig(a.appKey),
+        isolated = !!cfg?.isolateBridge
+      const key = isolated ? a.appKey : 'global',
+        bridge = status(key)
+      const g = global.state === 'Tripped' ? global : lane(key)
+      const running = managed.has(a.appKey)
+      const reason: Reason =
+        g.state === 'Tripped'
+          ? 'CageTripped'
+          : a.appKey === external
+            ? 'ExternalInstanceRunning'
+            : !running
+              ? 'NotLaunchedByRelay'
+              : bypass.has(a.appKey)
+                ? 'UnguardedLaunchMode'
+                : !bridge.address
+                  ? 'BridgeStopped'
+                  : g.state === 'Disabled'
+                    ? 'CageDisabled'
+                    : g.state === 'Clear'
+                      ? 'None'
+                      : g.tripReason === 'NetworkChanged'
+                        ? 'NetworkChanged'
+                        : 'ExitNotVerified'
+      return {
+        appKey: a.appKey,
+        displayName: a.displayName!,
+        vendor: a.vendor,
+        isolated,
+        configuredProfileId: cfg?.profileId ?? null,
+        useGlobalRules: cfg?.useGlobalRules ?? false,
+        effectiveProfileId: bridge.activeProfileId,
+        effectiveProfileName: bridge.activeProfileName,
+        effectiveProtocol: bridge.activeProtocol,
+        bridgeAddress: bridge.address,
+        bindingState: bridge.bindingState,
+        generation: bridge.generation,
+        activeTunnels: bridge.activeTunnels,
+        oldGenerationTunnels: bridge.oldGenerationTunnels,
+        totalConnections: bridge.totalConnections,
+        bytesSent: bridge.bytesSent,
+        bytesReceived: bridge.bytesReceived,
+        lastErrorCode: bridge.lastErrorCode,
+        protection:
+          reason === 'None'
+            ? 'Verified'
+            : reason === 'CageTripped'
+              ? 'Tripped'
+              : ['ExternalInstanceRunning', 'NotLaunchedByRelay', 'UnguardedLaunchMode'].includes(reason)
+                ? 'Unprotected'
+                : 'Unverified',
+        protectionReason: reason,
+        cageState: g.state,
+        tripReason: g.tripReason,
+        lastCheck: g.lastCheck,
+        managedRunning: running,
+        externalInstanceDetected: a.appKey === external,
+        managedPid: running ? 4120 + i : null,
+        lastLaunchedAtUtc: running ? started : null,
+      }
+    })
+  }
+  const started = now()
+  function connect(key: string, name: string, old = false) {
+    const node = old ? s.profiles[2] : profile(key)
+    const id = active.length + recent.length + 1
+    active.push({
+      id,
+      appKey: key,
+      appName: name,
+      generation: gen(key) - (old ? 1 : 0),
+      profileId: node.id,
+      profileName: node.name,
+      method: 'CONNECT',
+      targetHost: 'api' + id + '.demo.example',
+      targetPort: 443,
+      startedAtUtc: new Date(Date.now() - id * 13000).toISOString(),
+      bytesSent: 21351 * id,
+      bytesReceived: 523987 * id,
+      state: 'Active',
+      summary: null,
+      endedAtUtc: null,
+      ruleName: null,
+      groupName: null,
+      errorCode: null,
+    })
+  }
+  for (const c of channels()) if (c.managedRunning) connect(c.appKey, c.displayName)
+  if (!fresh) {
+    connect('global', 'Shared Bridge')
+    connect(apps()[0].appKey, 'Codex Desktop', true)
+  }
+  function close(key?: string, id?: number, all = false) {
+    const before = active.length
+    for (const row of [...active]) {
+      if (
+        (key && row.appKey !== key) ||
+        (!all && (id != null ? row.id !== id : row.generation === gen(row.appKey)))
+      )
+        continue
+      active.splice(active.indexOf(row), 1)
+      recent.unshift({ ...row, state: 'Closed', endedAtUtc: now() })
+    }
+    return before - active.length
+  }
+  function sync(key = 'global', reconnect = false) {
+    generations.set(key, gen(key) + 1)
+    if (reconnect) close(key)
+    const c = lane(key)
+    if (c.state !== 'Tripped') {
+      c.state =
+        s.cagePolicy.enabled && (key === 'global' || laneConfig(key)?.cageGuardEnabled) ? 'Armed' : 'Disabled'
+      c.tripReason = 'None'
+    }
+  }
+  const backups = new Map<string, { info: Backup; data: Config['settings'] }>()
+  function sanitized() {
+    const data = structuredClone(s)
+    for (const p of data.profiles) {
+      p.hasCredential = false
+      delete p.usernameHint
+    }
+    return data
+  }
+  function backup(prefix: string) {
+    const fileName = prefix + '-demo-' + (backups.size + 1) + '.json',
+      data = sanitized()
+    backups.set(fileName, {
+      info: { fileName, sizeBytes: JSON.stringify(data).length, createdAtUtc: now() },
+      data,
+    })
+    return fileName
+  }
+  backup('pre-import')
+  let exported = sanitized()
+  if (!fresh) exported.profiles[1].authType = 'Basic'
+  let pending: { token: string; data: Config['settings'] } | undefined
+  let report: Report | undefined
+  return function simulate(method: keyof Methods, params: unknown) {
+    const p = (params ?? {}) as Draft & {
+      appKey?: string
+      profileId: string | null
+      enabled: boolean
+      switchMode: string
+      path: string
+      target?: string
+      mode: string
+      token: string
+      fileName: string
+      toBackupDir: boolean
+    }
+    const key = p.appKey
+    if (
+      key !== undefined &&
+      method !== 'diagnostics.run' &&
+      key !== 'global' &&
+      !['channels.save', 'channels.delete', 'channels.activate'].includes(method) &&
+      !laneConfig(key)?.isolateBridge
+    )
+      throw Error('YL1001')
+    switch (method) {
+      case 'system.getBootstrap':
+        return { version: version.version, app: 'YueLing Relay', bridge: status(), config, hotkeyConflict: false }
+      case 'system.getVersionInfo':
+        return version
+      case 'system.checkUpdate':
+        return {
+          currentVersion: version.version,
+          latestVersion: '2.1.1',
+          hasUpdate: true,
+          releaseUrl: 'https://github.com/zhr035/yueling-relay/releases',
+          publishedAtUtc: now(),
+          summary:
+            s.uiPreferences.language === 'zh-CN'
+              ? '预览 · 改进通道刷新体验'
+              : 'Preview · Smoother channel refresh',
+          error: null,
+        }
+      case 'config.exportBackup': {
+        exported = sanitized()
+        const fileName = p.toBackupDir ? backup('backup') : 'yueling-demo.json'
+        return { path: 'C:\\Users\\Demo\\' + fileName, fileName, savedToDisk: true }
+      }
+      case 'config.listBackups':
+        return [...backups.values()].reverse().map((x) => x.info)
+      case 'config.importPreview': {
+        pending = { token: crypto.randomUUID(), data: exported }
+        const needs = exported.profiles.some((p) => p.authType && p.authType !== 'None')
+        return {
+          sourceName: 'yueling-demo.json',
+          token: pending.token,
+          sourceAppVersion: version.version,
+          exportedAtUtc: now(),
+          profileCount: exported.profiles.length,
+          channelCount: exported.clientChannels.length,
+          ruleCount: exported.rules.length,
+          failoverGroupCount: exported.failoverGroups.length,
+          subscriptionCount: exported.subscriptions.length,
+          needsCredentialReentry: needs,
+          warnings: needs ? ['代理凭据未导入，请重新输入。'] : [],
+        }
+      }
+      case 'config.restoreBackup':
+      case 'config.importApply': {
+        const restore = method === 'config.restoreBackup'
+        const data = restore
+          ? backups.get(p.fileName)?.data
+          : pending && p.token === pending.token
+            ? pending.data
+            : null
+        if (!data) throw Error('YL4102')
+        pending = undefined
+        const file = backup('pre-import')
+        Object.assign(s, structuredClone(data))
+        close(undefined, undefined, true)
+        sync()
+        for (const c of s.clientChannels) if (c.isolateBridge) sync(c.appKey)
+        return restore ? { config, previousBackupFile: file } : { config, rollbackBackupFile: file }
+      }
+      case 'channels.list':
+        return channels()
+      case 'channels.save':
+      case 'channels.activate':
+      case 'channels.delete': {
+        const prior = laneConfig(key!)
+        const app = apps().find((a) => a.appKey === key)
+        if (!app) throw Error('YL1001')
+        const next =
+          method === 'channels.save'
+            ? (params as ChannelConfig)
+            : method === 'channels.activate'
+              ? {
+                  displayName: app.displayName!,
+                  vendor: app.vendor,
+                  useGlobalRules: false,
+                  cageGuardEnabled: true,
+                  ...prior,
+                  appKey: key!,
+                  isolateBridge: true,
+                  profileId: p.profileId,
+                }
+              : null
+        if (next && !next.isolateBridge && (next.profileId !== null || !next.cageGuardEnabled))
+          throw Error('YL1001')
+        if (next?.profileId && !s.profiles.some((x) => x.id === next.profileId)) throw Error('YL1001')
+        if (!!prior?.isolateBridge !== !!next?.isolateBridge) managed.delete(key!)
+        s.clientChannels = s.clientChannels.filter((c) => c.appKey !== key)
+        if (next) s.clientChannels.push(next)
+        if (next?.isolateBridge) sync(key, p.switchMode === 'ReconnectOld')
+        else {
+          close(key, undefined, true)
+          guards.delete(key!)
+        }
+        if (!next) return config
+        return { config, status: channels().find((c) => c.appKey === key) }
+      }
+      case 'cage.status':
+        return global
+      case 'cage.updatePolicy':
+        s.cagePolicy = params as Policy
+        for (const k of guards.keys()) sync(k)
+        break
+      case 'channels.panicTrip':
+      case 'cage.panicTrip':
+      case 'channels.resetBreaker':
+      case 'cage.resetBreaker':
+      case 'channels.verifyNow':
+      case 'cage.verifyNow':
+      case 'channels.pinCurrent':
+      case 'cage.pinCurrent': {
+        const panic = method.endsWith('panicTrip')
+        if (!panic && key && key !== 'global' && global.state === 'Tripped') throw Error('YL3020')
+        for (const k of key ? [key] : guards.keys()) {
+          const g = lane(k),
+            previousIp = g.lastCheck?.exitIp ?? null
+          if (panic) {
+            g.state = 'Tripped'
+            g.tripReason = 'ManualLock'
+            g.totalTrips++
+            g.lastTrippedAtUtc = now()
+          } else {
+            if (g.state === 'Tripped' && !method.endsWith('resetBreaker')) throw Error('YL3020')
+            g.state =
+              s.cagePolicy.enabled && (k === 'global' || laneConfig(k)?.cageGuardEnabled) ? 'Clear' : 'Disabled'
+            g.tripReason = 'None'
+            g.lastCheck = check(profile(k).id === 'sg')
+            if (method.endsWith('pinCurrent')) g.baseline = g.lastCheck
+          }
+          g.recentEvents.unshift({
+            state: g.state,
+            reason: g.tripReason,
+            timestampUtc: panic ? g.lastTrippedAtUtc! : now(),
+            previousIp,
+            currentIp: g.lastCheck?.exitIp ?? null,
+            countryCode: g.lastCheck?.countryCode ?? null,
+            closedConnections: panic ? close(k, undefined, true) : 0,
+            summary: method,
+          })
+        }
+        return lane(key ?? 'global')
+      }
+
+      case 'bridge.status':
+        return status()
+      case 'bridge.toggle':
+        online = p.enabled
+        if (!online) close('global', undefined, true)
+        return status()
+      case 'bridge.connections':
+        return snapshot(key)
+      case 'bridge.reconnectOld':
+      case 'channels.reconnectOld':
+        return { closed: close(key), bridge: status() }
+      case 'bridge.closeConnection':
+        return { closed: !!close(key, (params as { id: number }).id), bridge: status() }
+      case 'discovery.scan':
+        return { installations: apps(), cliConfigExists: true, legacyConfigExists: false }
+      case 'launch.start':
+      case 'launch.startCli': {
+        const app = apps().find((a) =>
+          p.target ? (a.appUserModelId ?? a.executable) === p.target : a.isCli === (method === 'launch.startCli'),
+        )
+        if (!app) throw Error('YL3003')
+        const k = app.appKey,
+          laneKey = laneConfig(k)?.isolateBridge ? k : 'global'
+        if (global.state === 'Tripped' || lane(laneKey).state === 'Tripped') throw Error('YL3020')
+        const alreadyRunning = managed.has(k) || k === external
+        if (!alreadyRunning) {
+          managed.add(k)
+          if (p.mode === 'CleanLaunch' || p.mode === 'FollowDefault') bypass.add(k)
+          else {
+            if (laneKey === 'global') online = true
+            const g = lane(laneKey)
+            if (g.state !== 'Disabled') {
+              g.state = 'Clear'
+              g.lastCheck = check(profile(laneKey).id === 'sg')
+              g.tripReason = 'None'
+            }
+            connect(laneKey, laneKey === 'global' ? 'Shared Bridge' : app.displayName!)
+          }
+        }
+        const c = channels().find((x) => x.appKey === k)!
+        return {
+          pid: c.managedPid,
+          alreadyRunning,
+          externalInstanceDetected: c.externalInstanceDetected,
+          appKey: k,
+          laneAddress: c.bridgeAddress,
+          protection: c.protection,
+          protectionReason: c.protectionReason,
+          singleInstanceReused: false,
+        }
+      }
+      case 'diagnostics.run': {
+        const q = params as Methods['diagnostics.run'][0]
+        const c = channels().find((x) => x.appKey === q.appKey)
+        report = diagnose(
+          q.vendor ?? 'Codex',
+          c?.effectiveProfileId ?? (q.appKey ? s.activeProfileId : q.id!),
+          c?.bindingState ?? status().bindingState,
+          q.appKey,
+        )
+        return report
+      }
+      case 'diagnostics.exportReport':
+        return {
+          fileName: 'preview.md',
+          markdown:
+            '# YueLing Relay · Preview\n' +
+            (report?.vendorSummaries.map((x) => x.vendor + ' · ' + x.summary).join('\n') ?? ''),
+        }
+      case 'logs.recent':
+        return [
+          '[Preview] bridge.toggle OK',
+          '[Preview] channels.list OK',
+          '[Preview] diagnostics.run · ProxyAuth/YL3010',
+        ]
+      case 'usage.scan':
+        return scanUsage(s)
+      case 'subscriptions.renew':
+      case 'subscriptions.save':
+      case 'subscriptions.setLifecycle':
+      case 'subscriptions.delete': {
+        const row = s.subscriptions.find((x) => x.id === p.id)
+        if (method === 'subscriptions.renew' && row) row.renewalDate = shift(row)
+        else if (method === 'subscriptions.setLifecycle' && row) {
+          row.lifecycleState = (params as Plan).lifecycleState
+          row.pausedAt = row.lifecycleState === 'Paused' ? (row.pausedAt ?? today()) : null
+          if (row.lifecycleState === 'CanceledUntilExpiry') row.autoRenew = false
+        } else {
+          s.subscriptions = s.subscriptions.filter((x) => x.id !== p.id)
+          if (method === 'subscriptions.save') s.subscriptions.push(structuredClone(params as Plan))
+        }
+        break
+      }
+      case 'profiles.testHandshake':
+        return { success: true, latencyMs: 3, stage: 'Ready', detail: 'Ready', errorCode: null }
+
+      case 'env.inspect':
+        return { process: keys, user: keys, hkcuWrites: 0 }
+      case 'profiles.scanLocal':
+        return [
+          {
+            host: '127.0.0.1',
+            port: 7897,
+            suggestedProtocol: 'Http',
+            clientHint: 'Clash Verge',
+            latencyMs: 1,
+            alreadyImported: s.profiles.some((x) => x.port === 7897),
+          },
+        ]
+      case 'profiles.testTcp':
+        return { latencyMs: 1 }
+      case 'profiles.list':
+        return s.profiles
+      case 'profiles.save': {
+        const { username, password, clearCredential, ...profile } = p
+        const prior = s.profiles.find((n) => n.id === p.id)
+        profile.hasCredential =
+          !clearCredential && p.authType !== 'None' && (!!(username && password) || !!prior?.hasCredential)
+        s.profiles = [...s.profiles.filter((i) => i.id !== p.id), profile]
+        if (p.id === s.activeProfileId) sync()
+        break
+      }
+      case 'profiles.delete':
+        s.profiles = s.profiles.filter((i) => i.id !== p.id)
+        for (const c of s.clientChannels)
+          if (c.profileId === p.id) {
+            c.profileId = null
+            sync(c.appKey)
+          }
+        if (s.activeProfileId === p.id) {
+          s.activeProfileId = 'direct'
+          sync()
+        }
+        break
+
+      case 'profiles.activate': {
+        s.activeProfileId = p.id
+        const n = active.length
+        sync('global', p.switchMode === 'ReconnectOld')
+        for (const c of s.clientChannels)
+          if (c.isolateBridge && !c.profileId) sync(c.appKey, p.switchMode === 'ReconnectOld')
+        return {
+          config,
+          bridge: status(),
+          switchResult: {
+            generation: gen('global'),
+            activeProfileId: p.id,
+            remainingOldConnections: snapshot('global').oldGenerationCount,
+            closedOldConnections: n - active.length,
+          },
+        }
+      }
+      case 'rules.applyMultiAiPreset': {
+        const { targets } = params as Methods['rules.applyMultiAiPreset'][0]
+        s.rules = targets.map((x, i) => ({
+          name: x.vendor,
+          id: 'ai-' + i,
+          enabled: true,
+          priority: i + 10,
+          pattern: x.vendor.toLowerCase() + '.example',
+          matchType: 'DomainSuffix',
+          action: x.action as Rule['action'],
+          targetId: x.targetId,
+        }))
+        sync()
+        break
+      }
+      case 'settings.update': {
+        const { hotkeys, ...ui } = params as Prefs & { hotkeys?: Hotkeys }
+        Object.assign(s.uiPreferences, ui)
+        if (hotkeys) s.hotkeys = hotkeys
+        break
+      }
+      case 'rules.list':
+        return s.rules
+      case 'rules.save':
+      case 'rules.delete':
+        s.rules = s.rules.filter((r) => r.id !== p.id)
+        if (method === 'rules.save') s.rules.push(params as Rule)
+        sync()
+        break
+      case 'rules.applyPreset':
+        s.rules = [
+          'auth.openai.com',
+          'ws.chatgpt.com',
+          'chatgpt.com',
+          'openai.com',
+          'oaistatic.com',
+          'oaiusercontent.com',
+          '',
+        ].map((host, i) => ({
+          name: host || 'Direct',
+          id: String(i),
+          enabled: true,
+          priority: host ? 10 + i : 10000,
+          pattern: host,
+          matchType: !host ? 'Default' : i < 2 ? 'ExactDomain' : 'DomainSuffix',
+          action: host ? 'Profile' : 'Direct',
+          targetId: host ? (params as { proxyTargetId: string }).proxyTargetId : null,
+        }))
+        sync()
+        break
+      case 'failover.list':
+        return s.failoverGroups
+      case 'failover.save':
+      case 'failover.delete':
+        s.failoverGroups = s.failoverGroups.filter((g) => g.id !== p.id)
+        if (method === 'failover.save') s.failoverGroups.push(params as Group)
+        sync()
+        break
+      case 'failover.health':
+        return Object.fromEntries(s.profiles.map((x) => [x.id, { state: 'Healthy', failures: 0, observed: true }]))
+
+      case 'env.repairPreview':
+      case 'env.repairTransactions':
+        return []
+      case 'shell.openLogsDir':
+      case 'shell.openReportsDir':
+        return true
+      case 'discovery.pickExecutable':
+        return { path: custom }
+      case 'discovery.addCustom':
+        s.customInstallations = [custom]
+        break
+      case 'discovery.removeCustom':
+        s.customInstallations = []
+        break
+
+      case 'legacy.preview':
+        return [
+          {
+            source: 'C:\\Users\\Demo\\Legacy\\settings.json',
+            exists: false,
+            profile: null,
+            codexExePath: null,
+            conflict: false,
+            warning: null,
+          },
+        ]
+      case 'shell.openConfigDir':
+      case 'launch.createShortcut':
+      case 'window.hideToTray':
+        return true
+      case 'settings.get':
+        break
+      default:
+        throw Error('YL1002')
+    }
+    return config
+  }
+}

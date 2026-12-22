@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Diagnostics;
 using System.Net;
 using System.Net.NetworkInformation;
@@ -12,21 +13,61 @@ namespace YueLingRelay.ProxyEngine;
 public sealed class NetworkDoctor(ICredentialProvider? credentials = null,
     IEnvironmentInspector? inspector = null, RemoteCertificateValidationCallback? targetValidation = null)
 {
-    public static Destination[] Defaults => [new("api.openai.com", 443), new("chatgpt.com", 443),
-        new("auth.openai.com", 443), new("ws.chatgpt.com", 443)];
+    public static readonly ImmutableDictionary<AiVendor, ImmutableArray<Destination>> VendorTargets =
+        new Dictionary<AiVendor, ImmutableArray<Destination>>
+        {
+            [AiVendor.Codex] = [new("api.openai.com", 443), new("chatgpt.com", 443),
+                new("auth.openai.com", 443), new("ws.chatgpt.com", 443)],
+            [AiVendor.Claude] = [new("api.anthropic.com", 443), new("claude.ai", 443)],
+            [AiVendor.Gemini] = [new("generativelanguage.googleapis.com", 443), new("oauth2.googleapis.com", 443)],
+            [AiVendor.Antigravity] = [new("cloudcode-pa.googleapis.com", 443), new("oauth2.googleapis.com", 443),
+                new("generativelanguage.googleapis.com", 443)],
+            [AiVendor.Cursor] = [new("api2.cursor.sh", 443), new("cursor.com", 443)]
+        }.ToImmutableDictionary();
 
-    public async Task<DiagnosticReport> RunAsync(Profile profile, BridgeStatus bridge,
-        Destination[]? targets = null, CancellationToken ct = default)
+    public static Destination[] Defaults => [.. VendorTargets[AiVendor.Codex]];
+
+    public Task<DiagnosticReport> RunAsync(Profile profile, BridgeStatus bridge,
+        Destination[]? targets = null, CancellationToken ct = default) =>
+        RunCoreAsync(profile, bridge, [(AiVendor.Codex, targets ?? Defaults)], "Codex", ct);
+
+    public Task<DiagnosticReport> RunForVendorsAsync(Profile profile, BridgeStatus bridge,
+        AiVendor[]? vendors = null, CancellationToken ct = default)
+    {
+        var selected = (vendors ?? [AiVendor.Codex, AiVendor.Claude, AiVendor.Gemini, AiVendor.Antigravity, AiVendor.Cursor])
+            .Distinct().ToArray();
+        if (selected.Length == 0 || selected.Any(v => !VendorTargets.ContainsKey(v)))
+            throw new ArgumentException("Invalid vendor");
+        return RunCoreAsync(profile, bridge, [.. selected.Select(v => (v, VendorTargets[v].ToArray()))],
+            vendors == null ? "All" : string.Join(",", selected), ct);
+    }
+
+    private async Task<DiagnosticReport> RunCoreAsync(Profile profile, BridgeStatus bridge,
+        (AiVendor Vendor, Destination[] Targets)[] groups, string scope, CancellationToken ct)
     {
         var listener = IPEndPoint.TryParse(bridge.Address ?? "", out var local) ? local : new IPEndPoint(IPAddress.Loopback, 0);
-        var results = new List<EndpointReport>();
-        foreach (var target in targets ?? Defaults)
+        var targets = groups.SelectMany(g => g.Targets).DistinctBy(Key).ToArray();
+        static (string, int) Key(Destination target) => (target.Host.ToLowerInvariant(), target.Port);
+        if (targets.Any(t => Uri.CheckHostName(t.Host) == UriHostNameType.Unknown || t.Port is < 1 or > 65535))
+            throw new ArgumentException("Invalid diagnostic endpoint");
+        var results = new Dictionary<(string, int), EndpointReport>();
+        foreach (var batch in targets.Chunk(4))
         {
             ct.ThrowIfCancellationRequested();
-            if (Uri.CheckHostName(target.Host) == UriHostNameType.Unknown || target.Port is < 1 or > 65535)
-                throw new ArgumentException("Invalid diagnostic endpoint");
-            results.Add(await ProbeAsync(profile, target, listener, ct));
+            var reports = await Task.WhenAll(batch.Select(t => ProbeAsync(profile, t, listener, ct)));
+            foreach (var (target, report) in batch.Zip(reports)) results.Add(Key(target), report);
         }
+        var cards = groups.Select(group =>
+        {
+            var endpoints = group.Targets.Select(t => results[Key(t)] with { Vendor = group.Vendor }).ToArray();
+            var issue = endpoints.SelectMany(e => e.Steps)
+                .Where(s => s.State is DiagnosticState.Failed or DiagnosticState.Warning)
+                .OrderByDescending(s => s.State).ThenBy(s => s.Layer).FirstOrDefault();
+            var summary = issue == null ? "Passed" : $"L{1 + (int)issue.Layer} {issue.Layer} · {issue.Detail}";
+            if (issue?.HttpStatus != null) summary += $" (HTTP {issue.HttpStatus})";
+            return new VendorDiagnosticSummary(group.Vendor, group.Vendor.ToString(), issue?.State ?? DiagnosticState.Passed,
+                issue?.Layer, summary, endpoints);
+        }).ToArray();
         EnvironmentSnapshot? environment = null;
         if (inspector != null)
         {
@@ -34,7 +75,7 @@ public sealed class NetworkDoctor(ICredentialProvider? credentials = null,
             catch (Exception e) when (e is not OperationCanceledException)
             { Trace.TraceWarning("YL2002: {0}", e.GetType().Name); }
         }
-        return new(profile.Id, bridge.BindingState, [.. results], environment, DateTimeOffset.UtcNow);
+        return new(profile.Id, bridge.BindingState, [.. cards.SelectMany(c => c.Endpoints)], environment, DateTimeOffset.UtcNow, scope, cards);
     }
 
     private async Task<EndpointReport> ProbeAsync(Profile profile, Destination target, IPEndPoint listener, CancellationToken ct)
@@ -99,12 +140,14 @@ public sealed class NetworkDoctor(ICredentialProvider? credentials = null,
                 _ => ErrorCode.YL3012
             };
             // CONNECT returns the authentication decision and tunnel status in one response.
-            if (code == ErrorCode.YL3010) current = ProxyAuth;
+            if (code is ErrorCode.YL3010 or ErrorCode.YL3011) current = ProxyAuth;
             string reason = certificateErrors.HasFlag(SslPolicyErrors.RemoteCertificateNameMismatch)
                 ? "CertificateNameMismatch" : certificateErrors.HasFlag(SslPolicyErrors.RemoteCertificateChainErrors)
                 ? "CertificateChainError" : code.ToString();
             Finish(DiagnosticState.Failed, reason, code);
         }
-        return new(target.Host, target.Port, steps);
+        var issue = steps.FirstOrDefault(s => s.State is DiagnosticState.Warning or DiagnosticState.Failed);
+        return new(target.Host, target.Port, steps, FailedLayer: issue?.Layer, FailedReason: issue?.Detail,
+            PrimaryError: issue?.ErrorCode);
     }
 }

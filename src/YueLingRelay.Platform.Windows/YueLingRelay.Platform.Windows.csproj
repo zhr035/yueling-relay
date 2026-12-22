@@ -3,6 +3,8 @@
     <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="YueLingRelay.Platform.Tests" />
+    <PackageReference Include="Microsoft.Win32.SystemEvents" />
     <PackageReference Include="System.Security.Cryptography.ProtectedData" />
     <ProjectReference Include="../../src/YueLingRelay.Core/YueLingRelay.Core.csproj" />
   </ItemGroup>

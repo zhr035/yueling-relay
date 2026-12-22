@@ -66,11 +66,11 @@ public sealed class DiagnosticReportExporter(string directory, RedactingLogStore
         var name = $"diagnostic-{DateTime.UtcNow:yyyyMMdd-HHmmss-fffffff}.json";
         var data = new
         {
-            version = "2.0.0", os = Environment.OSVersion.VersionString,
+            version = VersionInfo.CurrentVersion, os = Environment.OSVersion.VersionString,
             bridge = new { bridge.BindingState, bridge.ActiveProtocol, bridge.ActiveTunnels, bridge.LastErrorCode, bridge.Generation },
             rules = settings.Rules.Length, groups = settings.FailoverGroups.Length,
             installations = scan.Installations.Select(i => new { i.Kind, i.Version, path = InstallationPath(i.Executable) }),
-            diagnostics = report == null ? null : new { report.CheckedAt, report.BindingState, report.Endpoints },
+            diagnostics = report == null ? null : new { report.CheckedAt, report.BindingState, report.ScopeVendor, report.Endpoints, report.VendorSummaries },
             environment = new { environment.Findings, process = environment.Process.Select(k => new { k.Key, k.Present }),
                 user = environment.User.Select(k => new { k.Key, k.Present }) },
             recent = connections.Recent.Select(r => new { r.Method, r.State, r.ErrorCode, r.BytesReceived, r.BytesSent, r.EndedAtUtc }),
@@ -80,11 +80,13 @@ public sealed class DiagnosticReportExporter(string directory, RedactingLogStore
         var json = new JsonSerializerOptions(JsonSerializerDefaults.Web)
             { WriteIndented = true, Converters = { new JsonStringEnumConverter(), new SafeString() } };
         await File.WriteAllTextAsync(Path.Combine(directory, name), JsonSerializer.Serialize(data, json), ct);
-        var summary = new StringBuilder($"# YueLing Relay 2.0.0 · {data.os}\n\n{bridge.BindingState} · Rules {data.rules} · Groups {data.groups}\n");
+        var summary = new StringBuilder($"# YueLing Relay {VersionInfo.CurrentVersion} · {data.os}\n\n{bridge.BindingState} · Rules {data.rules} · Groups {data.groups}\n");
+        foreach (var card in report?.VendorSummaries ?? [])
+            summary.AppendLine($"- {card.VendorName} · {card.OverallState} · {card.Summary}");
         foreach (var endpoint in report?.Endpoints ?? [])
         {
             var steps = endpoint.Steps.Where(s => s.State != DiagnosticState.Skipped);
-            summary.AppendLine($"- {endpoint.Host}:{endpoint.Port} · " + string.Join(" / ",
+            summary.AppendLine($"- {endpoint.Vendor} · {endpoint.Host}:{endpoint.Port} · " + string.Join(" / ",
                 steps.Select(s => $"{s.Layer} {s.Detail} {s.HttpStatus} ({s.Milliseconds} ms)")));
         }
         return new(name, LogRedactor.Clean(summary.ToString()));

@@ -6,9 +6,10 @@ using YueLingRelay.Core;
 
 namespace YueLingRelay.ProxyEngine;
 
-public sealed class LoopbackProxyBridge(RouteSnapshotStore? routes = null, IUpstreamConnector? connector = null) : IProxyBridge
+public sealed class LoopbackProxyBridge(RouteSnapshotStore? routes = null, IUpstreamConnector? connector = null,
+    string appKey = "global", string appName = "Shared Bridge") : IProxyBridge
 {
-    private readonly ConnectionRegistry registry = new(routes ?? new());
+    private readonly ConnectionRegistry registry = new(routes ?? new(), appKey, appName);
     public ProfileHealthTracker Health { get; } = new();
     private readonly IUpstreamConnector upstream = connector ?? new CompositeUpstreamConnector();
     private readonly SemaphoreSlim gate = new(1, 1);
@@ -54,6 +55,7 @@ public sealed class LoopbackProxyBridge(RouteSnapshotStore? routes = null, IUpst
             }
             registry.SetState(BindingState.Listening);
             endpoint = (IPEndPoint)listener.LocalEndpoint;
+            Transport.Listeners.TryAdd(endpoint.Port, 0);
             lifetime = new();
             var token = lifetime.Token;
             serving = Task.Run(() => ServeAsync(listener, token));
@@ -73,9 +75,11 @@ public sealed class LoopbackProxyBridge(RouteSnapshotStore? routes = null, IUpst
             if (lifetime == null) return;
             using var source = lifetime;
             lifetime = null;
+            int port = endpoint!.Port;
             endpoint = null;
             await source.CancelAsync().ConfigureAwait(false);
-            await serving!.ConfigureAwait(false);
+            try { await serving!.ConfigureAwait(false); }
+            finally { Transport.Listeners.TryRemove(port, out _); }
             registry.SetState(BindingState.Unbound);
         }
         finally { gate.Release(); }

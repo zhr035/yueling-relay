@@ -1,0 +1,465 @@
+import { useState } from 'react'
+import { ShieldCheck, Rocket, Trash2, Network, ShieldAlert } from 'lucide-react'
+import {
+  rpc,
+  type Cage,
+  type Channel,
+  type ChannelConfig,
+  type Installation,
+  type Protection,
+  type Reason,
+  type Scan,
+  type Status,
+} from './rpc'
+import type { PanelProps } from './Rules'
+type T = PanelProps['t']
+export type Live = { channels: Channel[]; reload: () => Promise<void>; cage?: Cage; status?: Status }
+export function reason(t: T, r: Reason) {
+  const reasons: Record<Reason, string> = {
+    None: t('当前出口已通过核验', 'The current exit passed verification.'),
+    NotLaunchedByRelay: t('尚未经月玲灵枢启动', 'Not launched through YueLing Relay.'),
+    ExternalInstanceRunning: t(
+      '检测到外部直接运行的实例，未经过月玲灵枢',
+      'An external instance is running outside Relay.',
+    ),
+    SingleInstanceReused: t(
+      '疑似单实例复用旧窗口，当前连接不受保护',
+      'An existing window may have been reused. This connection is unprotected.',
+    ),
+    UnguardedLaunchMode: t('本次启动未使用受管代理桥', 'Launch mode bypasses the managed bridge.'),
+    CageDisabled: t('结界守卫未开启', 'Cage Guard is disabled.'),
+    ExitNotVerified: t('出口尚未通过核验', 'Exit verification pending.'),
+    SystemResumed: t('系统休眠唤醒，需重新核验出口', 'System resumed. Verify the exit again.'),
+    NetworkChanged: t('网络变化，需重新核验出口', 'Network changed. Verify the exit again.'),
+    BridgeStopped: t('代理桥已停止或监听地址已改变', 'Bridge stopped or listener changed.'),
+    CageTripped: t('结界已熔断，请检查后复检解锁', 'Guard tripped. Inspect and recheck to unlock.'),
+  }
+  return reasons[r]
+}
+const levels: Protection[] = ['Verified', 'Unverified', 'Tripped', 'Unprotected']
+export function globalLevel(c?: Cage, s?: Status): Protection | undefined {
+  if (!c) return
+  if (c.state === 'Tripped') return 'Tripped'
+  if (!s) return
+  if (!s.address || c.state === 'Disabled') return 'Unprotected'
+  return c.state === 'Clear' ? 'Verified' : 'Unverified'
+}
+export function ProtectionBadge({ t, level, count }: { t: T; level?: Protection; count?: number }) {
+  const names = {
+    Verified: t('已验证', 'Verified'),
+    Unverified: t('未验证', 'Unverified'),
+    Tripped: t('已熔断', 'Tripped'),
+    Unprotected: t('不受保护', 'Unprotected'),
+  }
+  return (
+    <span className={'tag protection ' + level}>
+      <i />
+      {level ? names[level] : t('未检测', 'Not checked')} {count}
+    </span>
+  )
+}
+export function ScopeNote({ t, legend = false }: { t: T; legend?: boolean }) {
+  return (
+    <div className="scope stack compact">
+      {legend && (
+        <div className="actions">
+          {levels.map((x) => (
+            <ProtectionBadge key={x} t={t} level={x} />
+          ))}
+          <small>
+            {t('未验证需复检，熔断会阻止桥接流量。', 'Recheck unverified exits. A trip blocks bridge traffic.')}
+          </small>
+        </div>
+      )}
+      <p>
+        {t(
+          '仅经月玲灵枢启动且通过核验的客户端桥接流量受保护。外部实例或复用旧窗口时，请保存工作，手动关闭旧窗口后从这里重启。',
+          'Only verified bridge traffic from Relay launches is covered. For external or reused windows, save your work, close the old windows manually and relaunch here.',
+        )}
+      </p>
+    </div>
+  )
+}
+export function Totals({ channels, t, open }: { channels: Channel[]; t: T; open: () => void }) {
+  return (
+    <section className="strip stack compact">
+      <div className="row">
+        <button className="link" onClick={open}>
+          <ShieldCheck />
+          {t('客户端保护范围', 'Client coverage')}
+        </button>
+        <div className="actions">
+          {levels.map((x) => (
+            <ProtectionBadge key={x} t={t} level={x} count={channels.filter((c) => c.protection === x).length} />
+          ))}
+        </div>
+      </div>
+      {channels.some((c) => c.protection === 'Unprotected' || c.externalInstanceDetected) && <ScopeNote t={t} />}
+    </section>
+  )
+}
+export function defaults(i: Installation): ChannelConfig {
+  return {
+    appKey: i.appKey,
+    displayName: i.displayName ?? i.vendor,
+    vendor: i.vendor,
+    isolateBridge: true,
+    useGlobalRules: false,
+    profileId: null,
+    cageGuardEnabled: true,
+  }
+}
+type Actions = Pick<PanelProps, 'run' | 't' | 'say'> & Pick<Live, 'reload' | 'cage'>
+function LaneActions({
+  appKey,
+  locked,
+  old,
+  t,
+  run,
+  reload,
+  say,
+  cage,
+}: Actions & { appKey: string; locked: boolean; old?: number }) {
+  const act = (op: 'verifyNow' | 'panicTrip' | 'resetBreaker' | 'pinCurrent' | 'reconnectOld') =>
+    run(async () => {
+      try {
+        const result = await rpc(`channels.${op}`, { appKey })
+        say(
+          'closed' in result
+            ? t('已断开旧连接 ', 'Old tunnels closed ') + result.closed
+            : op === 'panicTrip'
+              ? t('已熔断', 'Tripped')
+              : t('出口核验通过', 'Exit verified'),
+        )
+      } finally {
+        await reload()
+      }
+    })
+  return (
+    <div className="actions">
+      {locked ? (
+        <button disabled={appKey !== 'global' && cage?.state === 'Tripped'} onClick={() => act('resetBreaker')}>
+          {t('复检解锁', 'Recheck & unlock')}
+        </button>
+      ) : (
+        <>
+          <button onClick={() => act('verifyNow')}>{t('核验出口', 'Verify exit')}</button>
+          <button onClick={() => act('pinCurrent')}>{t('核验并锁定基线', 'Verify & pin')}</button>
+          <button className="urgent" onClick={() => act('panicTrip')}>
+            <ShieldAlert />
+            {t('紧急熔断', 'Trip guard')}
+          </button>
+        </>
+      )}
+      {old !== undefined && (
+        <button disabled={!old} onClick={() => act('reconnectOld')}>
+          {t('重连旧连接', 'Reconnect old')} · {old}
+        </button>
+      )}
+    </div>
+  )
+}
+export function Matrix(props: Live & PanelProps) {
+  const { channels, t, cage, status } = props
+  const rows = [
+    {
+      appKey: 'global',
+      displayName: t('全局桥', 'Global bridge'),
+      protection: globalLevel(cage, status),
+      lastCheck: cage?.lastCheck,
+      cageState: cage?.state,
+    },
+    ...channels.filter((c) => c.isolated),
+  ]
+  return (
+    <section className="card stack">
+      <h2>
+        <Network />
+        {t('通道结界', 'Channel protection')}
+      </h2>
+      <ScopeNote t={t} legend />
+      <p>
+        {t(
+          '下列 IP 为最近核验记录。核验会访问第三方 IP 服务，防裸连另做直连对照。全局桥熔断会阻止所有客户端启动。',
+          'IPs show the last check. Verification contacts third-party IP services and leak detection compares a direct connection. A global trip blocks all launches.',
+        )}
+      </p>
+      {rows.map((row) => (
+        <div className="line stack compact" key={row.appKey}>
+          <div className="row">
+            <h3>{row.displayName}</h3>
+            <ProtectionBadge t={t} level={row.protection} />
+            <small>
+              {row.lastCheck
+                ? [
+                    row.lastCheck.exitIp,
+                    row.lastCheck.countryCode,
+                    row.lastCheck.region,
+                    new Date(row.lastCheck.checkedAtUtc).toLocaleString(),
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')
+                : t('未检测', 'Not checked')}
+            </small>
+          </div>
+          <LaneActions {...props} appKey={row.appKey} locked={row.cageState === 'Tripped'} />
+        </div>
+      ))}
+    </section>
+  )
+}
+type Workspace = Live &
+  PanelProps & { scan?: Scan; launch: (cli: boolean, app: Installation) => void; discover: () => Promise<void> }
+export function Channels(props: Workspace) {
+  return (
+    <>
+      {props.channels.map((c) => {
+        const same = (v: { appKey: string }) => c.appKey.toLowerCase() === v.appKey.toLowerCase()
+        const saved = props.config.settings.clientChannels.find(same)
+        return (
+          <Lane
+            key={JSON.stringify([c.appKey, saved])}
+            {...props}
+            c={c}
+            saved={saved}
+            app={props.scan?.installations.find(same)}
+          />
+        )
+      })}
+    </>
+  )
+}
+function Lane({
+  c,
+  app,
+  saved,
+  launch,
+  discover,
+  ...props
+}: Workspace & { c: Channel; app?: Installation; saved?: ChannelConfig }) {
+  const { run, update, t, say, reload, config } = props
+  const [draft, set] = useState<ChannelConfig>(
+    saved ?? {
+      appKey: c.appKey,
+      displayName: c.displayName,
+      vendor: c.vendor,
+      isolateBridge: false,
+      profileId: null,
+      useGlobalRules: false,
+      cageGuardEnabled: true,
+    },
+  )
+  const isolated = draft.isolateBridge
+  const binding = {
+    Unbound: t('未启动', 'Stopped'),
+    Listening: t('监听中', 'Listening'),
+    Bound: t('已绑定', 'Bound'),
+    Degraded: t('上游异常', 'Degraded'),
+    Failed: t('绑定失败', 'Binding failed'),
+  }
+  const ready = app && (app.isCli || app.capabilities.supportsAliasLaunch || app.capabilities.supportsExeLaunch)
+  const save = (mode?: 'Graceful' | 'ReconnectOld') =>
+    run(async () => {
+      const result = mode
+        ? await rpc('channels.activate', { appKey: c.appKey, profileId: draft.profileId, switchMode: mode })
+        : await rpc('channels.save', draft)
+      update(result.config)
+      await reload()
+      say(t('通道已保存', 'Channel saved') + ' · ' + result.status.effectiveProfileName)
+    })
+  const structural =
+    !c.isolated ||
+    !isolated ||
+    saved?.useGlobalRules !== draft.useGlobalRules ||
+    saved?.cageGuardEnabled !== draft.cageGuardEnabled
+  return (
+    <section className="card stack lane">
+      <div className="row">
+        <h2>
+          <span className="tile">
+            <Network />
+          </span>
+          {c.displayName}
+          <small className="tag">{c.vendor}</small>
+          <small>
+            {!app
+              ? t('未发现安装项', 'Installation missing')
+              : app.isCli
+                ? 'CLI'
+                : app.packageFamilyName
+                  ? 'MSIX'
+                  : app.kind === 'Custom'
+                    ? t('自定义', 'Custom')
+                    : t('独立版', 'Standalone')}{' '}
+            {app?.version}
+          </small>
+        </h2>
+        <ProtectionBadge level={c.protection} t={t} />
+      </div>
+      <div className="actions">
+        <span className={c.externalInstanceDetected ? 'tag warn' : 'tag'}>
+          {c.externalInstanceDetected
+            ? t('外部实例', 'External instance')
+            : t('未检测到外部实例', 'No external instance detected')}
+        </span>
+        <p>
+          {reason(t, c.protectionReason)} {c.lastErrorCode}
+        </p>
+      </div>
+      <div className="readings">
+        <div>
+          {c.isolated ? t('独立通道', 'Isolated') : t('共享桥', 'Shared bridge')} · {binding[c.bindingState]}
+          <b>{c.bridgeAddress ?? t('未监听', 'Not listening')}</b>
+        </div>
+        <div>
+          Gen #{c.generation}
+          <b>{c.effectiveProfileName}</b>
+        </div>
+        <div>
+          {t('活跃 / 旧代次', 'Active / old')}
+          <b>
+            {c.activeTunnels} / {c.oldGenerationTunnels}
+          </b>
+        </div>
+      </div>
+      <div className="fields line">
+        <label className="checkline">
+          <input
+            type="checkbox"
+            checked={isolated}
+            onChange={(e) =>
+              set({
+                ...draft,
+                isolateBridge: e.target.checked,
+                ...(!e.target.checked && { profileId: null, cageGuardEnabled: true, useGlobalRules: false }),
+              })
+            }
+          />
+          {t('隔离通道', 'Isolate bridge')}
+        </label>
+        <label>
+          {t('专属出口', 'Dedicated route')}
+          <select
+            disabled={!isolated}
+            value={draft.profileId ?? ''}
+            onChange={(e) => set({ ...draft, profileId: e.target.value || null })}
+          >
+            <option value="">{t('跟随全局', 'Follow global')}</option>
+            {config.settings.profiles.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="checkline">
+          <input
+            type="checkbox"
+            disabled={!isolated || !draft.profileId}
+            checked={!draft.profileId || draft.useGlobalRules}
+            onChange={(e) => set({ ...draft, useGlobalRules: e.target.checked })}
+          />
+          {t('沿用全局分流规则', 'Use global rules')}
+        </label>
+        <label className="checkline">
+          <input
+            type="checkbox"
+            disabled={!isolated}
+            checked={draft.cageGuardEnabled}
+            onChange={(e) => set({ ...draft, cageGuardEnabled: e.target.checked })}
+          />
+          {t('启用结界守卫', 'Enable Cage Guard')}
+        </label>
+      </div>
+      <p>
+        {!isolated
+          ? t(
+              '共享桥统一使用全局出口与守卫。请开启隔离并保存，再独立切换或关闭守卫。',
+              'Shared bridges inherit global routing and guard. Save isolation before switching routes or disabling the guard independently.',
+            )
+          : t(
+              '跟随全局时自动沿用规则。请先保存隔离、规则与守卫设置。切换仅影响此通道，守卫策略可能关闭旧隧道。',
+              'Following global also inherits rules. Save isolation, rules and guard changes first. Switching affects this lane only. Guard policy may close old tunnels.',
+            )}
+      </p>
+      {!structural && draft.profileId !== c.configuredProfileId && (
+        <small>
+          {t(
+            '出口尚未切换。启动和核验仍使用上方生效出口。',
+            'Route change pending. Launch and verification still use the effective route above.',
+          )}
+        </small>
+      )}
+      {!config.settings.cagePolicy.enabled && (
+        <small className="warn">{t('全局守卫未开启', 'Global guard is off')}</small>
+      )}
+      {isolated !== c.isolated && (
+        <small className="warn">
+          {t('更换监听地址后需手动重启客户端。', 'Relaunch the client manually after the listener changes.')}
+        </small>
+      )}
+      <div className="actions">
+        <button className="primary" onClick={() => save()}>
+          {t('保存通道', 'Save channel')}
+        </button>
+        <button disabled={structural} onClick={() => save('Graceful')}>
+          {t('平滑切换', 'Switch gracefully')}
+        </button>
+        <button disabled={structural} onClick={() => save('ReconnectOld')}>
+          {t('切换并重连旧连接', 'Switch & reconnect old')}
+        </button>
+        <button disabled={!ready || c.cageState === 'Tripped'} onClick={() => app && launch(app.isCli, app)}>
+          <Rocket />
+          {t('启动应用', 'Launch app')}
+        </button>
+      </div>
+      {c.isolated && (
+        <LaneActions
+          {...props}
+          appKey={c.appKey}
+          locked={c.cageState === 'Tripped'}
+          old={c.oldGenerationTunnels}
+        />
+      )}
+      <details>
+        <summary>{t('安装详情与管理', 'Installation & management')}</summary>
+        <p>
+          {app?.executable} {app?.appUserModelId} {app?.executionAlias} {app?.packageFamilyName}
+        </p>
+        <div className="actions">
+          {saved && (
+            <button
+              onClick={() =>
+                confirm(
+                  t(
+                    '删除通道配置并退回共享桥？现有专属连接将断开。',
+                    'Delete this configuration and use the shared bridge? Dedicated connections will close.',
+                  ),
+                ) &&
+                run(async () => {
+                  update(await rpc('channels.delete', { appKey: c.appKey }))
+                  await reload()
+                })
+              }
+            >
+              {t('删除通道配置', 'Delete configuration')}
+            </button>
+          )}
+          {app?.kind === 'Custom' && (
+            <button
+              onClick={() =>
+                run(async () => {
+                  update(await rpc('discovery.removeCustom', { path: app.executable }))
+                  await discover()
+                })
+              }
+            >
+              <Trash2 />
+              {t('移除应用', 'Remove app')}
+            </button>
+          )}
+        </div>
+      </details>
+    </section>
+  )
+}

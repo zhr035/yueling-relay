@@ -1,23 +1,27 @@
-# 月玲灵枢 v2.0.0 使用指南
+# 月玲灵枢 v2.1.0 使用指南
 
-[安装](#install) · [第一次启动](#start) · [结界守卫](#cage) · [用量与订阅](#usage) · [路由与故障转移](#rules) · [九层诊断](#doctor) · [修复与回滚](#repair) · [错误码](#errors) · [English](#walkthrough)
+[安装](#install) · [第一次启动](#start) · [应用与通道](#channels) · [结界守卫](#cage) · [用量与订阅](#usage) · [路由与故障转移](#rules) · [九层诊断](#doctor) · [修复与回滚](#repair) · [备份与更新](#backup) · [错误码](#errors) · [English](#walkthrough)
 
 <a id="install"></a>
 ## 1　下载、校验与编译
 
 使用 Windows x64，目标平台为 Windows 10 版本 2004（19041）及以上。便携版包含 .NET 运行时，仍需要 Microsoft Edge WebView2 Runtime。便携指程序目录可以移动，用户数据和加密密钥仍属于本机当前用户。
 
-从同一 Release 下载 `YueLingRelay-v2.0.0-win-x64-portable.zip` 和 `SHA256SUMS.txt`，放到同一个空目录。在该目录打开 Windows PowerShell 5.1，运行以下命令。
+从[同一发行页](https://github.com/zhr035/yueling-relay/releases/latest)下载 `YueLingRelay-v2.1.0-win-x64-portable.zip` 和 `SHA256SUMS.txt`，放到同一个空目录。在该目录打开 Windows PowerShell 5.1，使用已配置的 [GitHub CLI](https://cli.github.com/manual/gh_attestation_verify) 校验文件和 GitHub SLSA 构建来源证明。
 
 ```powershell
-$file = 'YueLingRelay-v2.0.0-win-x64-portable.zip'
-$expected = ((Get-Content -LiteralPath .\SHA256SUMS.txt -First 1) -split '\s+')[0]
-$actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash
-if ($expected -ne $actual) { throw 'SHA256 mismatch' }
-Expand-Archive -LiteralPath $file -DestinationPath .\Relay
+$file = 'YueLingRelay-v2.1.0-win-x64-portable.zip'
+$hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $file -ErrorAction Stop).Hash.ToLowerInvariant()
+$lines = @(Get-Content -LiteralPath .\SHA256SUMS.txt -Encoding ASCII -ErrorAction Stop)
+if ($lines.Count -ne 1 -or $lines[0] -cne "$hash  $file") { throw 'SHA256 mismatch' }
+foreach ($asset in @($file, 'SHA256SUMS.txt')) {
+    gh attestation verify $asset --repo zhr035/yueling-relay --source-ref refs/tags/v2.1.0 --signer-workflow zhr035/yueling-relay/.github/workflows/release.yml
+    if ($LASTEXITCODE -ne 0) { throw "Provenance verification failed for $asset" }
+}
+Expand-Archive -LiteralPath $file -DestinationPath .\Relay-v2.1.0
 ```
 
-校验失败就停止，重新确认来源、版本和下载完整性。散列只能核对内容，仍要确认下载来源可信。进入解压后的版本目录，双击 `YueLingRelay.Desktop.exe`。保留整个目录，包括 `wwwroot`、`Assets`、本机加载器和运行时文件。缺少页面或加载器时请重新完整解压。
+换版本时同步修改文件名、标签与解压目录。清单中的摘要和文件名须分别与计算结果和下载文件名匹配。证明须指向本仓库、对应标签及 `release.yml`。校验失败就停止，重新确认来源、版本和下载完整性。散列只能核对内容，仍要确认下载来源可信。进入解压后的版本目录，双击 `YueLingRelay.Desktop.exe`。保留整个目录，包括 `wwwroot`、`Assets`、本机加载器和运行时文件。缺少页面或加载器时请重新完整解压。
 
 ### 从源码运行
 
@@ -31,12 +35,23 @@ pnpm --version
 .\eng\publish.ps1
 ```
 
-- `test.ps1` 使用锁文件安装前端依赖，执行 TypeScript 检查和 Vite 构建，以警告视为错误的方式构建解决方案，再运行测试。首次还原依赖需要可用的软件源。网络集成测试仅使用本地 Mock。
+- `test.ps1` 使用锁文件安装前端依赖，执行 TypeScript 检查和 Vite 构建，以警告视为错误的方式构建解决方案，再运行前端预览测试和 .NET 测试。首次还原依赖需要可用的软件源。网络集成测试仅使用本地 Mock。
 - 已打开 Release 时可执行 `.\eng\test.ps1 -Configuration Debug`。无需关闭运行中的应用。`publish.ps1` 独立输出到 `artifacts\publish-build` 与 `artifacts\release`，重新生成当前版本的 staging 目录、便携 ZIP 和校验清单。
-- 单独调试前端可在 `web` 目录执行 `pnpm dev`。普通浏览器有预览标记，结果均为模拟值。只有 Debug 宿主接受 `--dev-url http://127.0.0.1:5173`，仅连接自己控制的开发服务器，它会获得宿主 RPC 能力。
+- 单独调试前端可在 `web` 目录执行 `pnpm dev`。普通浏览器的 `/` 展示工作台，`/?setup` 展示向导。页面标有预览，所有结果均为模拟值，刷新后重置。只有 Debug 宿主接受 `--dev-url http://127.0.0.1:5173`，仅连接自己控制的开发服务器，它会获得宿主 RPC 能力。
 
 <a id="start"></a>
 ## 2　第一次启动与确认流量
+
+### 初次启动的四步向导
+
+首次进入且只有内置直连节点时会显示向导。选择「稍后再说」可以先浏览工作台，在「设置」中可重新打开。下图及文中界面均为生产前端的模拟数据预览。
+
+1. **欢迎来到月玲灵枢**　选择语言、月夜或月白主题、守护语或专业模式。
+2. **发现 AI 客户端**　核对入口，勾选需要隔离的客户端。点「下一步」即创建跟随全局出口的独立通道，保留已有独立配置。未发现时可重新扫描或稍后手动添加。
+3. **选择并验证出口**　选择全局出口，或扫描本机代理端口，确认来源和协议后导入并启用。运行「握手测活」。有认证要求时在「代理节点」补齐凭据。
+4. **结界守卫与保护范围**　阅读范围说明并按需开启守卫。仅有直连时先配置可信代理，再开启防裸连。进入工作台后，仍需用「桥接代理」启动客户端并确认流量。
+
+![月白主题的第一步，语言、外观与文案](media/onboarding-light.png)
 
 ### 添加节点
 
@@ -45,9 +60,11 @@ pnpm --version
 3. HTTP 与 HTTPS 代理可选择 Basic。HTTPS 表示到**上游代理**这一段使用 TLS。SOCKS5 支持用户名密码认证和远程或本地 DNS。普通 HTTP Basic 和 SOCKS5 用户名密码无法自行加密这一段传输，请仅在可信网络使用。
 4. 在专用凭据框输入并保存。密码不会回填，凭据由 DPAPI 按当前用户加密。变更协议或地址时重新输入或清除旧凭据。不要在名称、备注和规则名中填写敏感信息。
 5. 运行握手测活。HTTP 使用 `OPTIONS *`，部分代理会拒绝这一方法。若握手失败，可在「网络医生」用目标端点进一步判断。SOCKS5 测活验证协商与认证。
-6. 选择「切换（平滑）」。已打开的隧道继续使用旧出口。选择重连会关闭旧代次隧道，由客户端决定何时重试。保存未完成的工作后再执行。
+6. 选择「切换（平滑）」。未受守卫约束时，已打开的隧道继续使用旧出口。选择重连会关闭旧代次隧道，由客户端决定何时重试。保存未完成的工作后再执行。
 
 ### 选择启动方式
+
+下表描述共享桥。独立通道按已生效的通道配置选路，启用守卫的通道请使用「桥接代理」。
 
 | 工作台选项 | 子进程获得什么 | 对共享桥的影响 |
 | --- | --- | --- |
@@ -58,35 +75,82 @@ pnpm --version
 
 「桥接直连」影响这座桥接收的所有新连接。需要分流时选「桥接代理」，即使当前节点显示 Direct。停桥会断开现有连接，重启桥可能换端口，原进程持有的旧地址不会自动更新。
 
-「应用管理」可刷新当前用户注册的 MSIX、CLI 和自定义 EXE。MSIX 以包清单中可见的主入口和执行别名为准。缺少可用别名时检查应用执行别名设置。CLI 可指定已存在的本地工作目录。CLI 使用独立 PowerShell 终端，支持 EXE、CMD 和 PS1，脚本仍受系统执行策略限制。请先检查发现的路径是否可信。自定义 EXE 用文件选择器添加，移除只删除列表记录。
+「应用与通道」可刷新当前用户注册的 MSIX、CLI 和自定义 EXE。MSIX 以包清单中可见的主入口和执行别名为准。缺少可用别名时检查应用执行别名设置。CLI 可指定已存在的本地工作目录。CLI 使用独立 PowerShell 终端，支持 EXE、CMD 和 PS1，脚本仍受系统执行策略限制。请先检查发现的路径是否可信。自定义 EXE 用文件选择器添加，移除只删除列表记录。
 
-从概览或应用管理启动后，让目标应用产生一次新请求。到「连接监控」看活跃隧道和最近 100 条记录，核对目标、命中规则、故障组、实际出口、代次和流量。监听中表示本地端口已打开。已绑定表示观察到连接，无法据此识别具体进程。客户端不使用环境变量、命中 NO_PROXY、复用单实例或保持原隧道时，新请求可能不会出现。请自行保存工作、正常退出旧实例并重新启动。
+从概览或应用与通道启动后，让目标应用产生一次新请求。到「连接监控」看活跃隧道和最近 100 条记录，核对目标、命中规则、故障组、实际出口、代次和流量。监听中表示本地端口已打开。已绑定表示观察到连接，无法据此识别具体进程。客户端不使用环境变量、命中 NO_PROXY、复用单实例或保持原隧道时，新请求可能不会出现。请自行保存工作、正常退出旧实例并重新启动。
+
+<a id="channels"></a>
+### 应用级独立回环通道
+
+需要让 Codex 换出口、Claude 保持原连接时，先打开「应用与通道」。每张卡对应一个安装入口。同厂商的桌面端和 CLI 可以分别配置。
+
+1. 勾选「隔离通道」，选择「专属出口」，决定是否「沿用全局分流规则」。选「跟随全局」时自动沿用规则。若要让该客户端始终使用专属节点，取消沿用全局规则，避免命中其他出口。
+2. 勾选「启用结界守卫」前先确认全局策略已开启。点「保存通道」。共享桥统一使用全局节点与守卫，无法在同一个监听端口分别指定出口。隔离通道监听时独占 `127.0.0.1` 上系统分配的端口，端口可能随重启改变。
+3. 点「启动应用」，发起一次新请求。核对卡片上的**实际生效出口**、地址、代次与隧道数，在「连接监控」按通道查看。刚选中的下拉项要保存或切换后才生效。切换共享与独立模式后要重新启动客户端才能取得新地址。
+4. 仅切换节点时选「平滑切换」或「切换并重连旧连接」。前者通常只影响新连接，后者关闭旧代次隧道，重试由客户端决定。守卫要求重验时会关闭旧隧道。改变全局节点还会影响跟随全局的通道。
+5. 需要立即止流时，在该卡点「紧急熔断」，核对其他卡的状态。处理原因后点同一卡的「复检解锁」。侧栏紧急操作和「全部通道紧急熔断」的作用范围更大。
+
+[查看五个客户端的端口、出口与保护徽章](media/channels-isolation.png)
 
 ### 多 AI 应用与分流
 
-「应用管理」按厂商标识 Codex Desktop 和 Claude Desktop 的 MSIX 主入口，优先查找包下的 chatgpt-desktop.exe 和 claude-desktop.exe，再查全局别名。还支持独立版 Claude、Antigravity Desktop、Cursor IDE、Codex CLI、Claude Code、Antigravity CLI（agy）、Gemini CLI。托盘可以重新扫描和启动已发现的应用。
+「应用与通道」根据注册包清单识别 Codex Desktop 和 Claude Desktop 的可见 MSIX 主入口并查找对应别名。还支持独立版 Claude、Antigravity Desktop、Cursor IDE、Codex CLI、Claude Code、Antigravity CLI（agy）、Gemini CLI。托盘可以重新扫描和启动已发现的应用。
 
 在「分流规则」为一个或多个厂商指定节点或故障组。Antigravity 模板覆盖相应 Google AI 域名。载入会替换现有规则，其他目标默认直连。规则按域名匹配，使用同一域名的工具共享规则。可手工补充域名，或将默认规则改为拒绝。
 
 <a id="cage"></a>
 ### 结界守卫
 
-1. 旧配置升级后默认关闭。先选好可信代理，再到「结界守卫」设置地区、固定 IP 与巡检间隔。允许地区留空时仅按禁止列表过滤，禁止列表优先。默认禁止 CN、HK、MO、RU、KP、IR、BY。使用两位国家或地区代码。
-2. 保存并启用后仅允许桥接代理启动。默认每次启动前实时核验。关闭先检后放允许提前启动进程，桥仍需通过该路由代次的核验才转发。**启用或重新保存开启状态的策略、结界开启时更换路由都会关闭旧隧道**，包括平滑切换。开启防裸连会拒绝所有直连规则及故障组直连回退。
-3. 手动检查及后台检查依次尝试 ipinfo.io、api.ip.sb 和 ipwho.is 的 HTTPS 服务，每次出口探测总超时 8 秒。检查活动代理及启用规则引用的节点，包括组内备用节点。任一节点违规都会影响整个桥。防裸连还会直连探测服务比较主机 IP，服务方可以看到相应来源 IP。探测不发送 AI 会话或账号信息。
-4. 固定 IP 适用于所有受检节点。留空时首次通过会在本次运行中按节点建立基线。「锁定当前出口为基线」会重新核验后更新自动基线。启用锁定或漂移熔断任一项都会拦截自动基线变化。只有桥监听时自动巡检，间隔 10 至 300 秒，默认 30 秒。探测本身另耗时。代理出口和直连 IP 相同也可能由共享出口导致。
-5. IP 漂移、地区违规、裸连风险、代理认证失败立即触发熔断，普通探测失败连续两次触发。托盘或侧栏可以手动熔断。桥锁定后取消所有受管隧道，对新请求返回 503 和 YL3020。最近 50 条事件、锁定状态与自动基线在内存中，固定 IP 随策略保存。切换节点、停启桥或关闭策略不会解除本次锁定。修复原因后选择「复检出口并解锁」。更换可信出口时可以接受新自动基线，仍须通过显式固定 IP、地区与防裸连检查。
+**先看客户端徽章，再看最近一次出口记录。** 全局桥通过核验只说明该桥的状态。历史 IP 与地区不代表客户端此刻仍在使用该出口。
+
+| 保护状态 | 如何判断 | 下一步 |
+| --- | --- | --- |
+| 已验证 | 受管进程仍在，监听地址与启动记录一致，守卫核验通过 | 用新请求确认目标流量确实经过该桥 |
+| 未验证 | 桥停止、地址变化、守卫未开启或出口待重验 | 检查监听与策略，核验出口。地址改变时重启客户端 |
+| 已熔断 | 对应通道或全局结界已锁定 | 查看巡检记录，修正节点或策略后复检解锁 |
+| 不受保护 | 外部实例、复用旧实例、非受管启动或进程已退出 | 保存工作，从客户端正常退出旧实例，经工作台重新启动 |
+
+**Electron / MSIX 单实例复用。** 再次启动可能只唤醒原窗口，新进程很快退出。原进程不会接收这次的代理环境。发现外部实例时工具可能直接返回提示。请检查托盘中是否仍有原实例，自行保存后正常退出，再从对应卡片启动，核对徽章和新连接。工具不会代你终止其他应用。
+
+**休眠唤醒与切网。** 每次收到唤醒、网络可用性或地址变化通知，守卫立即撤销新连接授权并取消过时探测。启用守卫的桥在复检通过前对新连接返回 503 / YL3020。连续通知只合并后台重检，最后一次通知后等待约 200 毫秒再探测。通知本身不会切断已有隧道。复检触发熔断或手动锁定时会关闭这些隧道。已有熔断不会自动解除。网络恢复后仍未验证，可在对应通道点「核验出口」，对照巡检时间线。重要任务恢复前再检查实际出口。
+
+[查看四态、单通道控制与唤醒、切网记录](media/cage-guard.png)
+
+#### 配置巡检与恢复
+
+1. 新建配置默认关闭，升级时先检查原有策略。先选好可信代理，再到「结界守卫」设置地区、固定 IP 与巡检间隔。允许地区留空时仅按禁止列表过滤，禁止列表优先。默认禁止 CN、HK、MO、RU、KP、IR、BY。使用两位国家或地区代码。
+2. 保存并启用后仅允许桥接代理启动。默认每次启动前实时核验。关闭先检后放允许提前启动进程，桥仍需通过该路由代次的核验才转发。**启用结界、变更已启用的策略或更换受守卫保护的有效路由时会关闭旧隧道**，包括平滑切换。开启防裸连会拒绝所有直连规则及故障组直连回退。
+3. 手动检查及后台检查依次尝试 ipinfo.io、api.ip.sb 和 ipwho.is 的 HTTPS 服务，每次出口探测总超时 8 秒。检查活动代理及启用规则引用的节点，包括组内备用节点。任一节点违规都会影响该节点所在的受检桥。防裸连还会直连探测服务比较主机 IP，服务方可以看到相应来源 IP。探测不发送 AI 会话或账号信息。
+4. 固定 IP 适用于所有受检节点。留空时首次通过会在本次运行中按节点建立基线。「锁定全局出口为基线」或通道的「核验并锁定基线」会重新核验后更新自动基线。启用锁定或漂移熔断任一项都会拦截自动基线变化。常规巡检在桥监听时运行，间隔 10 至 300 秒，默认 30 秒。探测本身另耗时。代理出口和直连 IP 相同也可能由共享出口导致。
+5. IP 漂移、地区违规、裸连风险、代理认证失败立即触发熔断，常规巡检的普通探测失败连续两次触发。唤醒或切网后的复检失败一次即可熔断。托盘或侧栏可以手动熔断。单桥锁定后取消该桥的受管隧道，对新请求返回 503 和 YL3020。最近 50 条事件、锁定状态与自动基线在内存中，固定 IP 随策略保存。切换节点、停启桥或关闭策略不会解除本次锁定。修复原因后在该通道「复检解锁」。若全局已熔断，先处理全局原因，再用「复检并解锁全部通道」，逐项检查结果。更换可信出口时可以接受新自动基线，仍须通过显式固定 IP、地区与防裸连检查。
 6. **检测与断流有时间差**。桥能在发现异常后立即发出取消，无法保证毫秒级发现公网变化。已发出的数据无法撤回。忽略代理环境的客户端、未通过本桥的连接和探测间隙的出口变化不在保护范围内。
 
 <a id="usage"></a>
-### 用量与订阅
+### 用量与订阅 2.0
 
-打开工作台、进入「用量与订阅」或点击刷新时离线读取本地指标，停留在用量页时每分钟更新一次。不会请求计费接口，也不打开 AI 凭据或登录文件。只扫描近 30 天修改的 JSONL，按字段跳过正文，跳过重解析点、异常行和超过 4 MiB 的行。今日按本地自然日，其他窗口按滚动时长。无可用记录时合计为零，不代表账号实际用量为零。
+应用启动初始化和进入「用量与订阅」时会自动扫描，停留在此页期间每 60 秒刷新一次。也可点「刷新本地指标」。更改订阅或预算币种、导入或恢复配置后也会刷新。先看最近事件、文件数、事件数与跳过数，再看合计。所有数据来自本地，未请求计费接口。**今日**按系统本地自然日统计，5 小时、7 天和 30 天按滚动窗口统计。
 
-- Codex 读取 sessions 和 archived_sessions。每个文件只取最新累计 Token，按该记录时间归入窗口。跨日会话可能高估当日用量。5 小时和 7 天窗口以最新 rate_limits 的实际分钟数为准，重置倒计时来自本机快照，窗口结束后需等新事件。套餐与点数缺失时不推断权益。
-- Claude Code 从 projects 读取使用指标，按 uuid 或请求标识去重。模型占比按近 30 天计算。仅为比较，示例输入单价按每百万 Token 的 USD 金额设为 Opus 5、Haiku 1、其他 3，输出、缓存读写分别乘 5、0.1、1.25。估算不代表官方价格或账单，订阅制不据此另扣费。
-- Antigravity 的 conversations、brain 与 Gemini 的 history 分开统计直接子项总数和近 24 小时、7 天、30 天修改量。只看元数据，同一会话可能在多处出现。
-- 手动填写订阅台账，备注勿含凭据。剩余 7 天进入临期，3 天及以内高亮，过期显示逾期天数。月度和年度按日历顺延，自定义与预付按周期天数顺延。续期只更新本地记录，不付款、不操作厂商账号。月支出按币种分别统计未过期记录，年付除以 12，天数制按 30 天折算。
+| 显示 | 应如何理解 |
+| --- | --- |
+| 未检测 / 未知 | 尚无快照、目录缺失或无法读取。先确认该客户端在当前账户下产生过本地记录 |
+| 0（近 30 天无记录） | 可检查的来源在窗口内没有记录，无法据此判断账户在其他设备上的用量 |
+| 精确增量 | 按本机可解析的事件统计。某个窗口为 0 表示该窗口未观察到增量 |
+| ≈ 估算 | 部分记录无法读取、计数不一致或有跳过项。查看时间和跳过数 |
+| 仅活跃度 | 目录项修改时间统计，不能换算为 Token 或费用 |
+
+- **Codex**　读取 `sessions` 与 `archived_sessions`，每个文件内按事件时间排序，累计值相减得到增量。只有当次值时按当次值计入，首次记录或计数重置时优先采用可用的当次值。例如午夜前累计 10,000，次日首条累计 10,300，今日计入 300。额度与重置倒计时取自最近的 `rate_limits` 快照，窗口过期后要等待新事件。
+- **Claude Code**　从 `projects` 读取使用指标，以 UUID 或请求标识的不可逆 SHA-256 哈希在本次扫描中去重。模型按固定类别汇总，未知名称统一显示「未识别模型」。展开「Claude 模型分布」下的「定价表 v2026.12.1」，查看每百万 Token 的美元输入、输出、缓存读写单价。30 天 API 等效费用是静态估算。未收录的模型单价显示未知，不能当作免费，也不会据此扣费。
+- **Antigravity / Gemini**　只统计相关目录直接子项的修改时间与数量，同一会话可能涉及多个目录。网络医生支持 Cursor 不意味着本地扫描能提供 Cursor Token 数据。
+- **隐私边界**　会话扫描只处理近 30 天修改的 JSONL，仅提取时间戳、Token 与额度数值、重置时间、点数布尔标志与数值余额、固定模型与套餐分类及去重哈希。未知套餐显示「套餐未检测」，非数值余额丢弃。跳过正文、提示词、重解析点、异常行和大于 4 MiB 的行。原始字节会暂存于扫描器缓冲区。每行结束时用 `ZeroMemory` 清零已用行缓冲，每个文件结束时再次清零整行和整块缓冲，异常与取消也执行清理。不打开 AI 认证或登录凭据文件，不修改会话，勿将原始文件用于公开排障。
+
+#### 订阅台账与多币种预测
+
+1. 点「新增订阅」，填写厂商、套餐、续费日期、周期价格与币种。可填月度 Token 预算。启用「学生或促销优惠」后填写优惠名称、结束日期和下期价格。优惠在 14 天内结束会提示，续费价变化单独标记。不要在备注中写凭据。
+2. **活跃、试用中**按填写价格参与预算，免费试用可填 0 并另填转正价格。**已暂停**暂不计支出。**已取消 · 到期前可用**保留剩余天数，不计后续支出。**已过期**不纳入预测。剩余 7 天进入临期，3 天内重点提示。续期只推进台账日期，自动续费标记也只用于预测。
+3. 在「月度预算预测」选择基准币种。月付取原价，年付除以 12，自定义和预付按周期价格 × 30 ÷ 周期天数折算。手动汇率表示一单位原币对应的基准币金额，优先于内置参考汇率。更换基准币后重新核对。缺少换算率的金额未纳入折算合计。
+4. 区分**当前折算月支出**、**下月预计月支出**和**未来 30 天自动扣款**。下月底前续费或优惠结束时，预测采用已填的下期价格。未来扣款只计从今天起 30 天内标记自动续费的非预付项目。例如年付 120 USD 折算每月 10 USD，但续费当天可能一次支付 120 USD。
+
+[查看用量、价目表版本和订阅卡片](media/usage-subscriptions.png)
 
 <a id="rules"></a>
 ## 3　分流规则与故障组
@@ -127,11 +191,19 @@ pnpm --version
 | AuthError | 认证、缺凭据或上游证书错误。跳过该节点，修正后保存或主动测活 |
 
 <a id="doctor"></a>
-## 4　九层网络医生
+## 4　五厂商九层网络医生
 
-概览「一键体检」检查当前节点。要对照不同出口，在「网络医生」单独选 Direct 或代理，再点「开始体检」。**这会主动向目标发起真实网络请求**，独立于分流规则。探测不读取登录文件，不带服务令牌，不调用模型。直接测试将使用本机网络出口。
+在「网络医生」选择单个厂商或「全厂商体检」。按「代理节点」选择保存的节点或 Direct，也可按「应用通道」选取当前生效的出口。点「开始体检」，核对最近报告的节点与时间。**体检向目标发送真实 HTTPS 请求**，不读取 AI 登录文件，不携带服务令牌，不调用模型。Direct 使用本机出口。探测独立于业务分流规则，实际分流仍要看「连接监控」。
 
-按顺序检查 `api.openai.com`、`chatgpt.com`、`auth.openai.com`、`ws.chatgpt.com` 的 443 端口。每个目标有独立超时。检查停止后未执行的层标为跳过。Direct 会跳过代理的 DNS、TCP、协议和认证阶段。目标 DNS 和 TCP 归入建链阶段。
+| 厂商 | 内置检查目标（443） |
+| --- | --- |
+| Codex | `api.openai.com`、`chatgpt.com`、`auth.openai.com`、`ws.chatgpt.com` |
+| Claude | `api.anthropic.com`、`claude.ai` |
+| Gemini | `generativelanguage.googleapis.com`、`oauth2.googleapis.com` |
+| Antigravity | `cloudcode-pa.googleapis.com`、`oauth2.googleapis.com`、`generativelanguage.googleapis.com` |
+| Cursor | `api2.cursor.sh`、`cursor.com` |
+
+先比较厂商卡片，再点「查看端点」定位首个异常层。多家都卡在 L3 或 L4，先排查共用代理。只有一家卡在 L9，先看 HTTP 返回码。例如[预览中的 Claude 故障](media/network-doctor.png)位于 L6，`YL3010` 指向代理认证，修改 AI 账号密码无法解决。Direct 跳过 L3–L6。失败后未执行的层标为跳过，目标 DNS 与 TCP 归入建链层。
 
 | 层 | 观察项 | 首先检查 |
 | --- | --- | --- |
@@ -177,13 +249,30 @@ HEAD 不验证模型调用、账号权益或 WebSocket 升级。证书校验遵�
 
 **生效范围**　修复不广播环境变化，也不会改变已运行的父进程环境。保存工作、正常重启应用，必要时注销并重新登录。只操作用户键，不修改机器级、WinINET、WinHTTP、hosts 或路由。互斥锁协调本工具实例。普通注册表读取和写入是分开的调用，不能保证阻止未使用该锁的其他程序在最后一次比对和写入间竞争。
 
-## 6　设置、升级和卸载
+<a id="backup"></a>
+## 6　备份、更新、升级与回滚
+
+### 无凭据备份和导入
+
+- 在「设置 → 本地配置备份」点「导出配置备份（无凭据）」选择文件，或「快速保存到本地备份目录」。本地文件位于 `%LOCALAPPDATA%\YueLingRelay\backups\`。备份不含代理凭据，但可能包含节点地址、路径、规则和订阅信息，请私密保存。
+- 请选择普通 `.json` 文件，导入上限 512 KiB。避开应用的 `config\settings.json`、`secrets`、`recovery` 和 `.codex`、`.claude`、`.gemini` 目录。目标或任何祖先均不得是重解析点（含目录联接和符号链接），也不接受多硬链接文件。程序打开后核验最终路径，使用同一句柄读写。快照只允许备份目录下符合命名规则的文件。遇到 YL4102 时，检查文件格式、大小和路径，改用普通目录中的可信副本。
+- 点「从备份文件导入」，核对来源版本、导出时间及节点、规则、故障组、通道、订阅数量。仅导入可信文件。预览令牌一次有效，10 分钟内点击「确认导入（自动预备份）」，过期需重新预览。
+- 导入和恢复都会**替换当前配置**，可能断开连接。替换前会写入 `pre-import-*.json`，自动快照保留最近 20 份。要撤销导入，展开「本地备份与自动回滚快照」，选择操作前的文件并确认「恢复此快照」。重新输入所需代理凭据、测活并核对通道状态。
+- 这里的快照只恢复应用配置。历史用户变量须在[环境守护](#repair)中单独恢复。请勿将导出包直接覆盖到 `settings.json`。
+
+### 手动检查更新与退版
+
+在「设置 → 版本与变更日志」查看本地记录。「检查 GitHub 更新」会直接访问 GitHub 最新发行接口，绕过代理，超时为 10 秒。若不能直连，请自行在可信网络查看[发行页](https://github.com/zhr035/yueling-relay/releases)。网络失败不代表已是最新版。发现新版后可复制发布地址，核对仓库后用浏览器打开。不会自动安装。
+
+升级前保存当前版本的备份，按[第 1 节](#install)核验摘要和两份来源证明，解压到新的并列目录。彻底退出旧版再启动新版。不同版本共用用户数据。退版前保留当前配置，退出新版，使用旧版对应的配置及已核验的便携包。旧版无导入功能时请参照[升级与回滚](../CHANGELOG.md#upgrade)使用升级前保留的旧版配置副本。整个过程无需写用户环境、切换系统代理或改动 AI 配置。
+
+### 设置与卸载
 
 「设置」支持中文与英文、深色月夜、浅色月银、跟随系统、守护语和专业模式。关闭窗口默认驻留托盘，双击可恢复，选择「彻底退出」才会停止桥。退出前检查活跃隧道。
 
 全局快捷键默认关闭。启用后 `Ctrl+Alt+Y` 显示或隐藏窗口，`Ctrl+Alt+Shift+Y` 启停代理桥。停止会断开隧道。发生 `YL4002` 时释放占用的组合再重新启用。退出时释放注册。
 
-配置位于 `%LOCALAPPDATA%\YueLingRelay\config\settings.json`。旧版没有规则和故障组时默认为空，快捷键关闭。保存配置采用临时文件和备份。发现损坏时查看隔离提示和备份恢复状态。升级时解压到新目录，正常退出旧版本后再运行新版本。需要卸载时，先处理仍需回滚的事务，再退出并移除便携目录和自行创建的快捷方式。删除用户数据会失去凭据与恢复能力。
+配置位于 `%LOCALAPPDATA%\YueLingRelay\config\settings.json`。旧版没有规则和故障组时默认为空，快捷键关闭。保存配置采用临时文件和备份。发现损坏时查看隔离提示和备份恢复状态。需要卸载时，先处理仍需回滚的事务，再退出并移除便携目录和自行创建的快捷方式。删除用户数据会失去凭据与恢复能力。
 
 <a id="errors"></a>
 ## 7　错误码速查
@@ -206,22 +295,28 @@ HEAD 不验证模型调用、账号权益或 WebSocket 升级。证书校验遵�
 | YL3021 | 启动前出口核验未通过，未创建子进程。检查代理、地区和启动模式。 |
 | YL3999 | 宿主发生未归类错误。保留脱敏报告与复现步骤。 |
 | YL4001 / YL4002 | 配置损坏被隔离 / 全局快捷键不可用。 |
-| YL4101 / YL4102 / YL4103 | 旧版配置读取失败 / 已剔除凭据 / 已忽略无效路径。 |
+| YL4101 / YL4102 / YL4103 | 旧版配置读取失败 / 已剔除凭据或拒绝不安全的备份操作 / 已忽略无效路径。导入报 YL4102 时请检查格式并重新预览。 |
 
 <a id="walkthrough"></a>
 ## English walkthrough
 
 **Install.** Download the ZIP and checksum from the same release. Use the first PowerShell block above to verify and extract. Keep all adjacent files. Start `YueLingRelay.Desktop.exe` on x64 Windows with WebView2 Runtime. To build locally, use the second block under section 1.
 
+**Setup.** Choose language, theme and voice. Select clients for isolated listeners, test the global route and decide whether to enable Cage Guard. Reopen setup in Settings at any time.
+
 **Connect.** Add a profile with a bare hostname, port and matching protocol. Store authentication only in the credential fields. Test the handshake and switch profiles. Proxy bridge uses rules. Direct bridge temporarily bypasses them for all new connections on the shared listener. Clean launch removes four proxy variables from the child. Inherit defaults keeps the parent environment. Some apps reuse an existing process or ignore proxy variables. Check Connections after generating fresh traffic.
+
+**App channels.** Save isolation before choosing a dedicated route. Following the global route also inherits its rules. Switch or trip an isolated channel independently. After a listener change or Electron/MSIX instance reuse, save work, exit the old client normally and launch again through Relay.
 
 **Route.** Lower numbers win. Domain suffix includes the root and subdomains at label boundaries. Port ranges are inclusive. The preset replaces rules and defaults other traffic to Direct. For stricter routing change the default to Reject or a group. Create an ordered group, add profiles, then assign a rule to the group. Direct fallback is opt-in. Three consecutive failures trigger a 30-second cooldown. Authentication and certificate errors require attention. Existing sessions are never replayed.
 
-**Cage Guard.** Opt in after selecting a proxy. External HTTPS IP checks cover the active proxy and vendor targets. Leak checks also disclose the direct exit to the probe service. Guarded route changes close old tunnels. A failed launch check blocks process creation (YL3021). A trip locks the bridge (YL3020) until a successful recheck. Polling cannot protect traffic between checks or clients bypassing the bridge.
+**Cage Guard.** Verified covers Relay-launched traffic through the approved bridge only. Every resume or network notification immediately revokes new-connection approval. Guarded bridges reject new connections with 503 / YL3020 until verified. Only the automatic probe waits for about 200 ms of quiet. Existing tunnels survive the notification and close if the recheck trips the breaker or you lock the bridge. A single failed recheck after these events can trip it. Tripped requires a successful reset. External or reused processes are Unprotected. External HTTPS IP checks cover the active proxy and vendor targets. Leak checks also disclose the direct exit to the probe service. Guarded route changes close old tunnels. A failed launch check blocks process creation (YL3021). A trip locks the bridge (YL3020) until a successful recheck. Polling cannot protect traffic between checks or clients bypassing the bridge.
 
-**Usage & Plans.** Refresh offline Codex quota snapshots, Claude token estimates and activity metadata. Track local plans, days remaining and 7/3-day alerts. Advancing a cycle only edits the ledger.
+**Usage & Plans.** Local scans run at startup, when opening this page, every 60 seconds while it stays open and on manual refresh. Plan and budget currency changes, imports and restores also refresh usage. For Codex and Claude JSONL modified in the past 30 days, scans keep numeric metrics, flags, timestamps and fixed plan and model categories. Unknown names appear as Unrecognized model or Plan unknown. Invalid balances are discarded. One-way SHA-256 hashes deduplicate Claude records during the scan. Bodies and prompts are skipped. `ZeroMemory` clears each used line and both full buffers at file exit, including failures and cancellation. Antigravity / Gemini contribute only modification times and counts. Read event deltas alongside source confidence. Unknown means missing evidence. Zero means no observed usage in the window. Compare the current monthly equivalent, next month's forecast and 30-day auto-renewals. Paused, canceled and expired plans are excluded from spending. Advancing a cycle only edits the ledger.
 
-**Diagnose.** Choose a profile or Direct to independently test four endpoints. Follow the first failed layer from network, configuration, DNS, TCP, proxy handshake and authentication through tunnel, target TLS and HTTP. A 401 confirms reachability. Check access for 403, wait on 429 and investigate service availability for 5xx. HEAD does not test model usage or WebSocket upgrades. Export locally, review the redacted JSON and copy the Markdown summary.
+**Diagnose.** Select a profile or app channel and run one or all of Codex, Claude, Gemini, Antigravity and Cursor. Follow the first failed layer from network, configuration, DNS, TCP, proxy handshake and authentication through tunnel, target TLS and HTTP. A 401 confirms reachability. Check access for 403, wait on 429 and investigate service availability for 5xx. HEAD does not test model usage or WebSocket upgrades. Export locally, review the redacted JSON and copy the Markdown summary.
+
+**Backups and upgrades.** Export without credentials. Choose a regular .json file (512 KiB import limit). Avoid the app's config/settings.json and directories named secrets, recovery, .codex, .claude or .gemini. Relay rejects multiple hard links and reparse points at the file or any ancestor, including junctions and symlinks. It verifies the final path and uses that handle for I/O. Snapshots require approved filenames directly under backups. For YL4102 check the format, size and path. Review an import and confirm within ten minutes. Restore the pre-import snapshot in Settings to undo it, then re-enter proxy credentials. Check GitHub releases manually over a direct connection. Verify the digest and both attestations before extraction. See [Upgrade & Rollback](../CHANGELOG.md#upgrade) for shared settings and downgrade instructions.
 
 **Recover.** Compare the read-only snapshots. A stopped local proxy can explain a missing listener. Preview obsolete user keys, tick only those you recognize, and confirm removal. An encrypted recovery record is written first. Open Environment again to roll back a Prepared or Committed record. Select recovery and confirm. Conflict means external changes were skipped, possibly alongside successful changes. Restart applications or sign out and back in. The registry comparison and write are separate operations. Keep the recovery directory under the same Windows account.
 

@@ -12,10 +12,16 @@ public sealed class CageSentinel : ICageGuard, IAsyncDisposable
     private readonly SemaphoreSlim checks = new(1);
     private readonly CancellationTokenSource lifetime = new();
     private readonly Task worker;
+    private readonly ISystemEventSource? events;
+    private readonly SemaphoreSlim wake = new(0, 1);
+    private CancellationTokenSource? activeCheck;
+    private bool disposed;
+    private CageTripReason invalidated;
     private readonly Dictionary<string, EgressIdentity> baselines = [];
     private long revision;
     private long lastCheckedGeneration = -1;
     private DateTimeOffset nextCheck;
+    private long recheckAfter;
     private volatile CagePolicy policy = new();
     private volatile CageStatus status = new(CageState.Disabled, CageTripReason.None, null, null, 0, 0, null, []);
     public CageStatus Status
@@ -30,12 +36,45 @@ public sealed class CageSentinel : ICageGuard, IAsyncDisposable
     public CagePolicy Policy => policy;
     public event Action<CageEvent>? Alert;
 
-    public CageSentinel(LoopbackProxyBridge bridge, IEgressProbe probe, CagePolicy? initial = null)
+    public CageSentinel(LoopbackProxyBridge bridge, IEgressProbe probe, CagePolicy? initial = null, ISystemEventSource? events = null)
     {
         this.bridge = bridge;
         this.probe = probe;
         UpdatePolicy(initial ?? new());
+        this.events = events;
+        if (events != null)
+        {
+            events.SystemResumed += Resume;
+            events.NetworkChanged += Network;
+        }
         worker = Task.Run(() => PollAsync(lifetime.Token));
+    }
+
+    private void Resume() => Invalidate(CageTripReason.SystemResumed);
+    private void Network() => Invalidate(CageTripReason.NetworkChanged);
+
+    private void Invalidate(CageTripReason reason)
+    {
+        lock (sync)
+        {
+            if (disposed) return;
+            bridge.Registry.InvalidateApproval();
+            revision++;
+            // Only automatic probes wait for a quiet period. Never defer revocation.
+            recheckAfter = Environment.TickCount64 + 200;
+            nextCheck = default;
+            if (!bridge.IsBreakerTripped && policy.Enabled)
+            {
+                invalidated = reason;
+                status = status with { State = CageState.Armed, TripReason = reason };
+            }
+            Record(reason, status.Baseline, null, 0);
+            if (activeCheck != null)
+                _ = activeCheck.CancelAsync().ContinueWith(t =>
+                    Trace.TraceError("Probe cancellation: {0}", t.Exception!.GetType().Name),
+                    TaskContinuationOptions.OnlyOnFaulted);
+            if (wake.CurrentCount == 0) wake.Release();
+        }
     }
 
     public void UpdatePolicy(CagePolicy next)
@@ -46,31 +85,43 @@ public sealed class CageSentinel : ICageGuard, IAsyncDisposable
             revision++;
             nextCheck = default;
             policy = next;
+            if (!next.Enabled) invalidated = CageTripReason.None;
             bridge.Registry.Guard(next.Enabled, next.RejectDirectLeak);
             if (!bridge.IsBreakerTripped)
-                status = status with { State = next.Enabled ? CageState.Armed : CageState.Disabled };
+                status = status with { State = next.Enabled ? CageState.Armed : CageState.Disabled, TripReason = invalidated };
         }
     }
 
     private async Task PollAsync(CancellationToken ct)
     {
+        int delay = 500;
         while (!ct.IsCancellationRequested)
         {
             try
             {
-                await Task.Delay(500, ct);
+                await wake.WaitAsync(delay, ct);
+                delay = 500;
                 var current = bridge.Status;
                 if (!policy.Enabled || bridge.IsBreakerTripped) continue;
-                if (current.Address == null)
-                {
-                    lock (sync) lastCheckedGeneration = -1;
-                    continue;
-                }
                 lock (sync)
-                    if (checks.CurrentCount == 0 || current.Generation == lastCheckedGeneration &&
+                {
+                    if (current.Address == null && (invalidated == CageTripReason.None || status.LastCheck == null))
+                    {
+                        lastCheckedGeneration = -1;
+                        continue;
+                    }
+                    long remaining = recheckAfter - Environment.TickCount64;
+                    if (remaining > 0)
+                    {
+                        delay = (int)Math.Min(remaining, 500);
+                        continue;
+                    }
+                    if (checks.CurrentCount == 0 ||
+                        current.Generation == lastCheckedGeneration &&
                         !(status.State == CageState.Clear && bridge.Registry.NeedsApproval) &&
                         DateTimeOffset.UtcNow < nextCheck) continue;
-                await VerifyNowAsync(ct);
+                }
+                await CheckAsync(false, false, ct, automatic: true);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
             catch (Exception e) { Trace.TraceError("Cage polling: {0}", e.GetType().Name); }
@@ -126,11 +177,12 @@ public sealed class CageSentinel : ICageGuard, IAsyncDisposable
 
     private static bool Same(string a, string b) => IPAddress.Parse(a).MapToIPv6().Equals(IPAddress.Parse(b).MapToIPv6());
 
-    private async Task<bool> CheckAsync(bool reset, bool accept, CancellationToken ct)
+    private async Task<bool> CheckAsync(bool reset, bool accept, CancellationToken ct, bool automatic = false)
     {
         long ticket;
+        using var check = CancellationTokenSource.CreateLinkedTokenSource(ct, lifetime.Token);
         lock (sync) ticket = revision;
-        await checks.WaitAsync(ct);
+        await checks.WaitAsync(check.Token);
         try
         {
             CagePolicy p;
@@ -138,6 +190,9 @@ public sealed class CageSentinel : ICageGuard, IAsyncDisposable
             lock (sync)
             {
                 if (ticket != revision || bridge.IsBreakerTripped && !reset) return false;
+                // A notification may have arrived between the poll and acquiring the check slot.
+                if (automatic && (!policy.Enabled || Environment.TickCount64 < recheckAfter)) return false;
+                activeCheck = check;
                 p = policy;
                 prior = status.State;
                 if (!bridge.IsBreakerTripped) status = status with { State = CageState.Verifying };
@@ -157,12 +212,14 @@ public sealed class CageSentinel : ICageGuard, IAsyncDisposable
                         if (revision != ticket || bridge.Registry.Current.Generation != route.Generation) return false;
                     previous = baselines.GetValueOrDefault(node.ProfileId);
                     current = null;
-                    if (node.Mode == RouteMode.Direct && p.RejectDirectLeak)
+                    // Only a disabled guard may explicitly reset an intentionally direct route.
+                    bool checkLeak = p.RejectDirectLeak && !(reset && !p.Enabled && node.Mode == RouteMode.Direct);
+                    if (node.Mode == RouteMode.Direct && checkLeak)
                     {
                         reason = CageTripReason.DirectLeak;
                         break;
                     }
-                    current = await probe.ProbeAsync(node, false, local, ct);
+                    current = await probe.ProbeAsync(node, false, local, check.Token);
                     if (!IPAddress.TryParse(current.ExitIp, out _)) throw new InvalidDataException();
                     if (current.CountryCode is not { Length: 2 } code || !code.All(char.IsAsciiLetter) ||
                         p.BlockedCountries.Contains(code, StringComparer.OrdinalIgnoreCase) ||
@@ -171,7 +228,7 @@ public sealed class CageSentinel : ICageGuard, IAsyncDisposable
                         reason = CageTripReason.GeoViolation;
                         break;
                     }
-                    if (p.RejectDirectLeak && (current.DirectLeak || current.DirectIp is { } known &&
+                    if (checkLeak && (current.DirectLeak || current.DirectIp is { } known &&
                         Same(known, current.ExitIp)))
                     {
                         current = current with { DirectIp = current.DirectIp, DirectLeak = true };
@@ -188,9 +245,9 @@ public sealed class CageSentinel : ICageGuard, IAsyncDisposable
                             current = current with { DirectIp = previous?.DirectIp, DirectLeak = true };
                         break;
                     }
-                    if (p.RejectDirectLeak)
+                    if (checkLeak)
                     {
-                        direct ??= current.DirectIp ?? (await probe.ProbeAsync(node, true, local, ct)).ExitIp;
+                        direct ??= current.DirectIp ?? (await probe.ProbeAsync(node, true, local, check.Token)).ExitIp;
                         current = current with { DirectIp = direct, DirectLeak = current.DirectLeak || Same(current.ExitIp, direct) };
                         if (current.DirectLeak) { reason = CageTripReason.DirectLeak; break; }
                     }
@@ -198,6 +255,7 @@ public sealed class CageSentinel : ICageGuard, IAsyncDisposable
                 }
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+            catch (OperationCanceledException) when (check.IsCancellationRequested) { return false; }
             catch (Exception e)
             {
                 reason = e is ProxyException { Code: ErrorCode.YL3010 or ErrorCode.YL3011 or ErrorCode.YL3013 }
@@ -212,15 +270,17 @@ public sealed class CageSentinel : ICageGuard, IAsyncDisposable
                 nextCheck = DateTimeOffset.UtcNow.AddSeconds(p.CheckIntervalSeconds);
                 if (reason != CageTripReason.None)
                 {
+                    bridge.Registry.InvalidateApproval();
                     int failures = reason == CageTripReason.ProxyDropped ? status.ConsecutiveFailures + 1 : 0;
                     var failedState = prior == CageState.Tripped ? prior : p.Enabled ? CageState.Armed : CageState.Disabled;
                     status = status with { LastCheck = current, ConsecutiveFailures = failures, State = failedState };
-                    if (!bridge.IsBreakerTripped && p.Enabled && (reason != CageTripReason.ProxyDropped || failures >= 2))
+                    if (!bridge.IsBreakerTripped && p.Enabled && (reason != CageTripReason.ProxyDropped || failures >= 2 || invalidated != CageTripReason.None))
                         Trip(reason, previous, current);
                     else Record(reason, previous, current, 0);
                     return false;
                 }
                 if (!bridge.Registry.Approve(route.Generation, reset)) return false;
+                invalidated = CageTripReason.None;
                 var first = measured.First();
                 previous = baselines.GetValueOrDefault(first.Key);
                 foreach (var (key, identity) in measured)
@@ -237,15 +297,33 @@ public sealed class CageSentinel : ICageGuard, IAsyncDisposable
         finally
         {
             lock (sync)
-                if (status.State == CageState.Verifying) status = status with { State = CageState.Armed };
-            checks.Release();
+            {
+                activeCheck = null;
+                if (status.State == CageState.Verifying)
+                    status = status with { State = policy.Enabled ? CageState.Armed : CageState.Disabled };
+                checks.Release();
+                if (!disposed && invalidated != CageTripReason.None && wake.CurrentCount == 0) wake.Release();
+            }
         }
     }
 
     public async ValueTask DisposeAsync()
     {
+        lock (sync)
+        {
+            if (disposed) return;
+            disposed = true;
+            revision++;
+        }
+        if (events != null)
+        {
+            events.SystemResumed -= Resume;
+            events.NetworkChanged -= Network;
+        }
         await lifetime.CancelAsync();
         await worker;
+        await checks.WaitAsync();
+        wake.Dispose();
         lifetime.Dispose();
         checks.Dispose();
     }

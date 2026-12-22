@@ -29,6 +29,7 @@ public enum ErrorCode
     YL3020 = 3020, // Cage locked
     YL3021 = 3021, // Launch verification failed
     YL4002 = 4002, // Hotkey unavailable
+    YL4102 = 4102, // Unsafe backup
     YL3999 = 3999  // Unexpected host failure
 }
 
@@ -71,6 +72,15 @@ public sealed record AppInstallation(InstallationKind Kind, string Executable, L
     string? Version = null, string? PackageFamilyName = null, string? AppUserModelId = null,
     string? ExecutionAlias = null, string? AliasPath = null, AiVendor Vendor = AiVendor.Codex, string? DisplayName = null)
 {
+    public string AppKey
+    {
+        get
+        {
+            string key = (AppUserModelId ?? Executable).Trim().Replace('/', '\\').ToLowerInvariant();
+            return key.Length <= 256 ? key : "app-" + Convert.ToHexStringLower(
+                System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(key)));
+        }
+    }
     public bool IsCli => Kind is InstallationKind.CodexCli or InstallationKind.ClaudeCli
         or InstallationKind.AntigravityCli or InstallationKind.GeminiCli;
 }
@@ -81,8 +91,12 @@ public sealed record BridgeStatus(string? Address, int ActiveTunnels, long Total
 public sealed record ProxyKeyState(string Key, bool Present, string? Hash);
 public sealed record EnvironmentSnapshot(ProxyKeyState[] Process, ProxyKeyState[] User, int HkcuWrites = 0, EnvironmentFinding[]? Findings = null);
 public sealed record LaunchRequest(string Executable, LaunchMode Mode, IPEndPoint? Bridge, TimeSpan Timeout,
-    bool CaptureUntilExit = false, string? WorkingDirectory = null, string? CliPath = null);
-public sealed record LaunchResult(int Pid, int? ExitCode, string Stdout, string Stderr);
+    bool CaptureUntilExit = false, string? WorkingDirectory = null, string? CliPath = null, bool ObserveStartup = false);
+public sealed record LaunchResult(int Pid, int? ExitCode, string Stdout, string Stderr)
+{
+    public DateTimeOffset? StartedAtUtc { get; init; }
+    public TimeSpan? ExitAfter { get; init; }
+}
 
 public sealed record HostRpcRequest(string Jsonrpc, long Id, string Method, JsonElement Params);
 public sealed record HostRpcError(int Code, string Message, ErrorCode Data);

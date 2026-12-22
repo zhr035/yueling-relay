@@ -2,7 +2,8 @@ namespace YueLingRelay.Core;
 
 public enum Theme { Dark, Light, System }
 public enum PersonaMode { Guardian, Professional }
-public sealed record UiPreferences(Theme Theme, string Language, PersonaMode PersonaMode, bool MinimizeToTrayOnClose)
+public sealed record UiPreferences(Theme Theme, string Language, PersonaMode PersonaMode, bool MinimizeToTrayOnClose,
+    string BudgetCurrency = "USD", bool OnboardingCompleted = false)
 {
     public static UiPreferences Default => new(Theme.Dark, "zh-CN", PersonaMode.Guardian, true);
 }
@@ -32,9 +33,24 @@ public sealed record Profile(string Id, string Name, ProxyProtocol Protocol, str
     }
 }
 
+public sealed record ClientChannelConfig(string AppKey, string DisplayName, AiVendor Vendor,
+    string? ProfileId = null, bool IsolateBridge = true, bool UseGlobalRules = false, bool CageGuardEnabled = true)
+{
+    public void Validate()
+    {
+        if (string.IsNullOrWhiteSpace(AppKey) || AppKey.Length > 256 || AppKey != AppKey.Trim() ||
+            AppKey.Any(char.IsControl) || AppKey.Equals("global", StringComparison.OrdinalIgnoreCase) ||
+            string.IsNullOrWhiteSpace(DisplayName) || DisplayName.Length > 96 || DisplayName.Any(char.IsControl) ||
+            !Enum.IsDefined(Vendor) || ProfileId != null && (ProfileId.Length is 0 or > 64 ||
+            !ProfileId.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_')))
+            throw new ArgumentException("Invalid client channel");
+    }
+}
+
 public sealed record RelaySettings(int SchemaVersion, UiPreferences UiPreferences, string ActiveProfileId,
     Profile[] Profiles, string[] CustomInstallations)
 {
+    public ClientChannelConfig[] ClientChannels { get; init; } = [];
     public RoutingRule[] Rules { get; init; } = [];
     public FailoverGroup[] FailoverGroups { get; init; } = [];
     public CagePolicy CagePolicy { get; init; } = new();
@@ -48,11 +64,20 @@ public sealed record RelaySettings(int SchemaVersion, UiPreferences UiPreference
         FailoverGroups = [.. FailoverGroups.Select(g => g with { ProfileIds = [.. g.ProfileIds] })]
     };
 
+    public RouteSnapshot SnapshotFor(ClientChannelConfig? channel)
+    {
+        if (channel?.ProfileId == null) return Snapshot();
+        var selected = this with { ActiveProfileId = channel.ProfileId };
+        return channel.UseGlobalRules ? selected.Snapshot() :
+            Profiles.Single(p => p.Id == channel.ProfileId).ToRoute();
+    }
+
     public static RelaySettings Default => new(1, UiPreferences.Default, "direct", [Profile.Direct], []);
 
     public void Validate()
     {
         if (SchemaVersion != 1 || UiPreferences == null || UiPreferences.Language is not ("zh-CN" or "en-US") ||
+            !ReferenceFxCatalog.ValidCurrency(UiPreferences.BudgetCurrency) ||
             !Enum.IsDefined(UiPreferences.Theme) || !Enum.IsDefined(UiPreferences.PersonaMode) ||
             Profiles is not { Length: > 0 and <= 256 } || Profiles[0] != Profile.Direct ||
             Profiles.Any(p => p == null) || Profiles.Select(p => p.Id).Distinct().Count() != Profiles.Length ||
@@ -63,6 +88,15 @@ public sealed record RelaySettings(int SchemaVersion, UiPreferences UiPreference
         if (CagePolicy == null || Subscriptions is not { Length: <= 512 } ||
             Subscriptions.Any(x => x == null) || Subscriptions.DistinctBy(x => x.Id).Count() != Subscriptions.Length)
             throw new ArgumentException("Invalid workspace");
+        if (ClientChannels is not { Length: <= 128 }) throw new ArgumentException("Invalid channels");
+        var keys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var channel in ClientChannels)
+        {
+            if (channel == null || !keys.Add(channel.AppKey) ||
+                channel.ProfileId != null && !Profiles.Any(p => p.Id == channel.ProfileId))
+                throw new ArgumentException("Invalid channel reference");
+            channel.Validate();
+        }
         CagePolicy.Validate();
         foreach (var plan in Subscriptions) plan.Validate();
         RoutingRule.ValidateAll(this);

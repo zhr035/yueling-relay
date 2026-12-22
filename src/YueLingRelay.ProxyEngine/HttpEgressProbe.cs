@@ -30,7 +30,7 @@ public sealed class HttpEgressProbe(IUpstreamConnector connector) : IEgressProbe
                         return tunnel.Stream;
                     }
                 }) { MaxResponseContentBufferSize = 32768 };
-                client.DefaultRequestHeaders.UserAgent.ParseAdd("YueLingRelay/2.0");
+                client.DefaultRequestHeaders.UserAgent.ParseAdd("YueLingRelay/2.1");
                 using var doc = JsonDocument.Parse(await client.GetByteArrayAsync(url, attempt.Token));
                 var root = doc.RootElement;
                 string? Field(string key) => root.TryGetProperty(key, out var v) && v.ValueKind is

@@ -154,6 +154,7 @@ public sealed class PhaseThreeTests : ICredentialProvider, IDisposable
         var report = await new NetworkDoctor(this).RunAsync(node, bridge.Status, [new("localhost", 443)], Token);
         await serve;
         var steps = report.Endpoints.Single().Steps;
+        Assert.Equal(DiagnosticLayer.ProxyAuth, Assert.Single(report.VendorSummaries).FirstFailedLayer);
         Assert.Equal(9, steps.Length);
         Assert.Equal(DiagnosticLayer.ProxyAuth, Assert.Single(steps, s => s.State == DiagnosticState.Failed).Layer);
         Assert.Equal(socks ? ErrorCode.YL3011 : ErrorCode.YL3010, steps[5].ErrorCode);
@@ -187,6 +188,13 @@ public sealed class PhaseThreeTests : ICredentialProvider, IDisposable
         Assert.DoesNotContain(steps, s => s.State == DiagnosticState.Skipped);
         Assert.Equal(expected, steps[^1].Detail);
         Assert.Equal(status, steps[^1].HttpStatus);
+        if (status == 403)
+        {
+            var card = Assert.Single(result.VendorSummaries);
+            Assert.Equal(DiagnosticLayer.HttpReachability, card.FirstFailedLayer);
+            Assert.Equal(DiagnosticState.Warning, card.OverallState);
+            Assert.Contains("L9", card.Summary);
+        }
     }
 
     [Fact]
@@ -226,5 +234,6 @@ public sealed class PhaseThreeTests : ICredentialProvider, IDisposable
         catch (Exception e) when (e is IOException or System.Security.Authentication.AuthenticationException)
         { Assert.NotNull(e); }
         Assert.Equal(ErrorCode.YL3014, result.Endpoints.Single().Steps[7].ErrorCode);
+        Assert.Equal(DiagnosticLayer.TargetTls, Assert.Single(result.VendorSummaries).FirstFailedLayer);
     }
 }

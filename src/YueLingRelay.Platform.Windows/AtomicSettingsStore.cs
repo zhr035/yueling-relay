@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using YueLingRelay.Core;
+using static YueLingRelay.Platform.Windows.VerifiedFilePath;
 
 namespace YueLingRelay.Platform.Windows;
 
@@ -21,12 +22,13 @@ public sealed class AtomicSettingsStore(string? directory = null)
 {
     public string DirectoryPath { get; } = directory ?? Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "YueLingRelay", "config");
-    private string FilePath => Path.Combine(DirectoryPath, "settings.json");
+    private const string Active = "settings.json", Backup = "settings.json.bak";
+    private const int MaxSettingsBytes = 8 * 1024 * 1024;
     private readonly SemaphoreSlim gate = new(1, 1);
     private volatile SettingsResult? current;
     public RelaySettings Current => current?.Settings ?? RelaySettings.Default;
 
-    private static readonly JsonSerializerOptions Json = new()
+    internal static readonly JsonSerializerOptions Json = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase, WriteIndented = true,
         Converters = { new JsonStringEnumConverter(allowIntegerValues: false) },
@@ -34,7 +36,7 @@ public sealed class AtomicSettingsStore(string? directory = null)
         RespectNullableAnnotations = true, RespectRequiredConstructorParameters = true
     };
 
-    private static RelaySettings Validate(RelaySettings data)
+    internal static RelaySettings Validate(RelaySettings data)
     {
         data.Validate();
         if (data.CustomInstallations.Any(path => !LocalExecutable.Valid(path, false)))
@@ -42,51 +44,76 @@ public sealed class AtomicSettingsStore(string? directory = null)
         return data;
     }
 
-    private static RelaySettings Read(string path)
+    private static RelaySettings Read(FileStream file)
     {
-        using var file = File.OpenRead(path);
-        if (file.Length > 8 * 1024 * 1024) throw new JsonException();
+        // The verified handle excludes concurrent writers for the entire read.
+        if (file.Length > MaxSettingsBytes) throw new JsonException();
         return Validate(JsonSerializer.Deserialize<RelaySettings>(file, Json) ?? throw new JsonException());
     }
 
-    private SettingsResult Load()
+    private SettingsResult Load(DirectoryLease parent)
     {
-        if (!File.Exists(FilePath)) return new(RelaySettings.Default, null);
-        try { return new(Read(FilePath), null); }
+        // Check both names even for cached reads, before invoking any update callback.
+        using var backup = parent.OpenExisting(Backup);
+        using var active = parent.OpenExisting(Active, deleteAccess: current == null);
+        if (current != null) return current;
+        if (active == null) return new(RelaySettings.Default, null);
+        try { return new(Read(active), null); }
         catch (Exception e) when (e is ArgumentException or JsonException)
         {
-            string quarantine = Path.Combine(DirectoryPath, $"settings.corrupt-{DateTime.UtcNow:yyyyMMddHHmmssfffffff}.json");
-            File.Move(FilePath, quarantine);
-            RelaySettings? backup = null;
-            if (File.Exists(FilePath + ".bak"))
+            string quarantine = $"settings.corrupt-{DateTime.UtcNow:yyyyMMddHHmmssfffffff}.json";
+            parent.Rename(active, Active, quarantine, replace: false);
+            RelaySettings? restored = null;
+            if (backup != null)
             {
-                try { backup = Read(FilePath + ".bak"); }
+                try { restored = Read(backup); }
                 catch (Exception bad) when (bad is ArgumentException or JsonException)
                 { System.Diagnostics.Trace.TraceWarning("Invalid backup: {0}", bad.GetType().Name); }
             }
-            if (backup != null) Save(backup, default);
-            return new(backup ?? RelaySettings.Default, new("YL4001", quarantine, backup != null));
+            if (restored != null) Save(parent, restored, default);
+            return new(restored ?? RelaySettings.Default,
+                new("YL4001", Path.Combine(parent.FinalDirectory, quarantine), restored != null));
         }
     }
 
-    private void Save(RelaySettings settings, CancellationToken token)
+    private static void WriteAtomic(DirectoryLease parent, string target, Action<FileStream> write,
+        Action? beforeRename = null)
     {
-        byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(Validate(settings), Json);
-        if (bytes.Length > 8 * 1024 * 1024) throw new ArgumentException("Settings too large");
-        Directory.CreateDirectory(DirectoryPath);
-        string temp = FilePath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        string temp = $"{target}.{Guid.NewGuid():N}.tmp";
+        using var file = parent.OpenFile(temp, FileMode.CreateNew, write: true, deleteAccess: true);
         try
         {
-            using (var file = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-            {
-                file.Write(bytes);
-                file.Flush(flushToDisk: true);
-            }
-            token.ThrowIfCancellationRequested();
-            if (File.Exists(FilePath)) File.Replace(temp, FilePath, FilePath + ".bak");
-            else File.Move(temp, FilePath);
+            write(file);
+            file.Flush(flushToDisk: true);
+            beforeRename?.Invoke();
+            parent.Rename(file, temp, target, replace: true);
         }
-        finally { File.Delete(temp); }
+        catch
+        {
+            DeleteOnClose(file, true);
+            throw;
+        }
+    }
+
+    private static void Save(DirectoryLease parent, RelaySettings settings, CancellationToken token)
+    {
+        byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(Validate(settings), Json);
+        if (bytes.Length > MaxSettingsBytes) throw new ArgumentException("Settings too large");
+        Guard(() =>
+        {
+            // The callback may have run after the initial load. Recheck both targets.
+            parent.OpenExisting(Backup)?.Dispose();
+            using var previous = parent.OpenExisting(Active);
+            if (previous?.Length > MaxSettingsBytes) throw Unsafe();
+            WriteAtomic(parent, Active, file => file.Write(bytes), () =>
+            {
+                token.ThrowIfCancellationRequested();
+                if (previous == null) return;
+                WriteAtomic(parent, Backup, previous.CopyTo);
+                previous.Dispose();
+            });
+            return true;
+        });
     }
 
     public Task<SettingsResult> GetAsync(CancellationToken token = default) => UpdateAsync(null, token);
@@ -98,11 +125,17 @@ public sealed class AtomicSettingsStore(string? directory = null)
         {
             return await Task.Run(() =>
             {
-                current ??= Load();
+                using var parent = Guard(() =>
+                {
+                    try { return new DirectoryLease(DirectoryPath, create: change != null); }
+                    catch (DirectoryNotFoundException) when (change == null) { return null; }
+                });
+                if (parent == null) return current ??= new(RelaySettings.Default, null);
+                current = Guard(() => Load(parent));
                 if (change != null)
                 {
                     var next = change(current.Settings);
-                    Save(next, token);
+                    Save(parent, next, token);
                     current = current with { Settings = next };
                 }
                 return current;

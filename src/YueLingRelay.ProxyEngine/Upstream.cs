@@ -51,6 +51,9 @@ public sealed class CompositeUpstreamConnector(ICredentialProvider? credentials 
 
 internal static class Transport
 {
+    // Prevent loops across distinct listeners after resolution, without another DNS lookup.
+    internal static readonly System.Collections.Concurrent.ConcurrentDictionary<int, byte> Listeners = new();
+
     public static async Task<ProxyCredential?> CredentialAsync(ICredentialProvider? provider, RouteSnapshot route,
         ProxyAuthType supported, CancellationToken ct)
     {
@@ -72,7 +75,7 @@ internal static class Transport
     public static async Task<IPAddress[]> ResolveAsync(string host, int port, IPEndPoint listener, CancellationToken ct)
     {
         var addresses = await Dns.GetHostAddressesAsync(host, ct);
-        if (port == listener.Port && addresses.Any(IsLocal)) throw new ProxyException(ErrorCode.YL3015, HandshakeStage.Tcp);
+        if ((port == listener.Port || Listeners.ContainsKey(port)) && addresses.Any(IsLocal)) throw new ProxyException(ErrorCode.YL3015, HandshakeStage.Tcp);
         if (addresses.Length == 0) throw new ProxyException(ErrorCode.YL3012, HandshakeStage.Tcp);
         return addresses;
     }

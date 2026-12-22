@@ -3,12 +3,15 @@ using YueLingRelay.Core;
 namespace YueLingRelay.ProxyEngine;
 
 // Registration and the route exchange share a short critical section. No I/O under the lock.
-internal sealed class ConnectionRegistry(RouteSnapshotStore store)
+internal sealed class ConnectionRegistry(RouteSnapshotStore store, string appKey, string appName)
 {
     private readonly Lock sync = new();
     private readonly Dictionary<long, Entry> active = [];
     private readonly Queue<ConnectionRecord> recent = new();
-    private long sequence, sent, received;
+    private static long sequence;
+    private long sent, received;
+    private string AppKey => appKey;
+    internal volatile string AppName = appName;
     private BindingState state;
     private ErrorCode? error;
     private string? last;
@@ -19,6 +22,8 @@ internal sealed class ConnectionRegistry(RouteSnapshotStore store)
     public RouteSnapshot Current => store.Current;
     public bool NeedsApproval { get { lock (sync) return guarded && verified != store.Current.Generation; } }
     public void ResetBreaker() { lock (sync) breaker = null; }
+
+    public void InvalidateApproval() { lock (sync) verified = null; }
 
     public void Guard(bool enabled, bool reject)
     {
@@ -93,7 +98,7 @@ internal sealed class ConnectionRegistry(RouteSnapshotStore store)
                 failure == ErrorCode.YL3016 ? "—" : Selected.ProfileName, Method, request.Host, request.Port,
                 start, finished ? DateTimeOffset.UtcNow : null, Interlocked.Read(ref up), Interlocked.Read(ref down),
                 !finished ? ConnectionState.Active : failure == null ? ConnectionState.Closed : ConnectionState.Failed,
-                failure, failure?.ToString(), RuleName, GroupName);
+                failure, failure?.ToString(), RuleName, GroupName, owner.AppKey, owner.AppName);
 
         public void Dispose() => Stop.Dispose();
     }
@@ -104,7 +109,7 @@ internal sealed class ConnectionRegistry(RouteSnapshotStore store)
         {
             if (breaker != null || guarded && verified != store.Current.Generation)
                 throw new ProxyException(ErrorCode.YL3020);
-            var item = new Entry(this, ++sequence, store.Current, request, token) { RejectDirect = rejectDirect };
+            var item = new Entry(this, Interlocked.Increment(ref sequence), store.Current, request, token) { RejectDirect = rejectDirect };
             active.Add(item.Id, item);
             return item;
         }
@@ -172,12 +177,20 @@ internal sealed class ConnectionRegistry(RouteSnapshotStore store)
         }
     }
 
-    public async Task<SwitchResult> SwitchAsync(RouteSnapshot next, SwitchMode mode, CancellationToken ct)
+    public async Task<SwitchResult> SwitchAsync(RouteSnapshot next, SwitchMode mode, CancellationToken ct,
+        Func<RouteSnapshot, RouteSnapshot, bool>? equivalent = null)
     {
         ct.ThrowIfCancellationRequested();
         long generation;
         lock (sync)
         {
+            if (equivalent?.Invoke(store.Current, next) == true)
+            {
+                // Refresh labels and unused definitions without invalidating the approved generation.
+                generation = store.Current.Generation;
+                store.Exchange(next with { Generation = generation });
+                return new(generation, next.ProfileId, Old(generation), 0);
+            }
             // Guarded tunnels cannot outlive the set of monitored exits.
             if (guarded) mode = SwitchMode.ReconnectOld;
             generation = checked(store.Current.Generation + 1);

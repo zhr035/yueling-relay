@@ -3,7 +3,7 @@ using System.Net;
 namespace YueLingRelay.Core;
 
 public enum CageState { Disabled, Armed, Verifying, Clear, Tripped }
-public enum CageTripReason { None, IpDrift, GeoViolation, DirectLeak, ProxyDropped, AuthFailed, ManualLock }
+public enum CageTripReason { None, IpDrift, GeoViolation, DirectLeak, ProxyDropped, AuthFailed, ManualLock, SystemResumed, NetworkChanged }
 public enum AiVendor { Codex, Claude, Antigravity, Gemini, Cursor, Custom }
 
 public sealed record CagePolicy
@@ -43,3 +43,24 @@ public interface ICageGuard
     CageStatus Status { get; }
     Task<bool> VerifyNowAsync(CancellationToken ct = default);
 }
+
+public interface ISystemEventSource : IDisposable
+{
+    event Action? SystemResumed;
+    event Action? NetworkChanged;
+}
+
+public enum ProtectionLevel { Verified, Unverified, Tripped, Unprotected }
+public enum ProtectionReason
+{
+    None, NotLaunchedByRelay, ExternalInstanceRunning, SingleInstanceReused, UnguardedLaunchMode,
+    CageDisabled, ExitNotVerified, SystemResumed, NetworkChanged, BridgeStopped, CageTripped
+}
+
+public sealed record AppChannelStatus(string AppKey, string DisplayName, AiVendor Vendor, bool Isolated,
+    string? ConfiguredProfileId, bool UseGlobalRules, string EffectiveProfileId, string EffectiveProfileName,
+    ProxyProtocol EffectiveProtocol, string? BridgeAddress, BindingState BindingState, long Generation,
+    int ActiveTunnels, int OldGenerationTunnels, long TotalConnections, long BytesSent, long BytesReceived,
+    ErrorCode? LastErrorCode, ProtectionLevel Protection, ProtectionReason ProtectionReason, CageState CageState,
+    CageTripReason TripReason, EgressIdentity? LastCheck, bool ManagedRunning, bool ExternalInstanceDetected,
+    int? ManagedPid, DateTimeOffset? LastLaunchedAtUtc);

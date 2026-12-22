@@ -50,9 +50,20 @@ public sealed class ChildProcessLauncher : IProcessLauncher
                 {
                     token.ThrowIfCancellationRequested();
                     using var child = Process.Start(info) ?? throw new InvalidOperationException("Launch failed");
-                    await Task.Delay(350, token);
+                    var started = child.StartTime.ToUniversalTime();
+                    if (request.ObserveStartup)
+                    {
+                        using var observe = CancellationTokenSource.CreateLinkedTokenSource(token);
+                        observe.CancelAfter(TimeSpan.FromMilliseconds(2500));
+                        try { await child.WaitForExitAsync(observe.Token); }
+                        catch (OperationCanceledException) when (!token.IsCancellationRequested) { /* still running */ }
+                    }
+                    else await Task.Delay(350, token);
                     if (child.HasExited && child.ExitCode != 0) throw new InvalidOperationException("Launch failed");
-                    return new LaunchResult(child.Id, child.HasExited ? child.ExitCode : null, "", "");
+                    return new LaunchResult(child.Id, child.HasExited ? child.ExitCode : null, "", "")
+                    {
+                        StartedAtUtc = started, ExitAfter = child.HasExited ? child.ExitTime.ToUniversalTime() - started : null
+                    };
                 }
                 info.RedirectStandardOutput = info.RedirectStandardError = true;
                 info.CreateNoWindow = true;

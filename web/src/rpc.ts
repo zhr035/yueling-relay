@@ -1,50 +1,153 @@
 export type Rule = {
-  id: string; name: string; enabled: boolean; priority: number
-  matchType: 'ExactDomain' | 'DomainSuffix' | 'Port' | 'Default'; pattern: string
-  action: 'Direct' | 'Profile' | 'FailoverGroup' | 'Reject'; targetId?: string | null
+  id: string
+  name: string
+  enabled: boolean
+  priority: number
+  matchType: 'ExactDomain' | 'DomainSuffix' | 'Port' | 'Default'
+  pattern: string
+  action: 'Direct' | 'Profile' | 'FailoverGroup' | 'Reject'
+  targetId?: string | null
 }
 export type Group = { id: string; name: string; profileIds: string[]; allowDirectFallback: boolean }
 export type Hotkeys = { enabled: boolean; toggleWindow: string; toggleBridge: string }
-export type Health = Record<string, {state: string; error?: string; failures: number; observed: boolean}>
+export type Health = Record<string, { state: string; error?: string; failures: number; observed: boolean }>
 export type Preview = { name: string; expectedHash: string }
 export type Transaction = { id: string; created: string; state: string; keys: string[]; conflicts: string[] }
+export type ErrorCode =
+  | 'YL1001'
+  | 'YL1002'
+  | 'YL2001'
+  | 'YL2002'
+  | 'YL3001'
+  | 'YL3002'
+  | 'YL3003'
+  | 'YL3004'
+  | 'YL3010'
+  | 'YL3011'
+  | 'YL3012'
+  | 'YL3013'
+  | 'YL3014'
+  | 'YL3015'
+  | 'YL3016'
+  | 'YL3020'
+  | 'YL3021'
+  | 'YL4002'
+  | 'YL4102'
+  | 'YL3999'
+export type Vendor = 'Codex' | 'Claude' | 'Antigravity' | 'Gemini' | 'Cursor' | 'Custom'
+export type Scope = 'All' | Exclude<Vendor, 'Custom'>
+export const layers = [
+  'LocalNetwork',
+  'ProxyConfig',
+  'ProxyDns',
+  'ProxyTcp',
+  'ProxyHandshake',
+  'ProxyAuth',
+  'TunnelConnect',
+  'TargetTls',
+  'HttpReachability',
+] as const
+type Layer = (typeof layers)[number]
+type DiagnosisState = 'Passed' | 'Warning' | 'Failed' | 'Skipped'
+type Endpoint = {
+  host: string
+  port: number
+  vendor: Vendor
+  failedLayer: Layer | null
+  failedReason: string | null
+  primaryError: ErrorCode | null
+  steps: {
+    layer: Layer
+    state: DiagnosisState
+    milliseconds: number
+    detail: string
+    errorCode: ErrorCode | null
+    httpStatus: number | null
+  }[]
+}
 export type Report = {
-  bindingState: string; checkedAt: string; profileId: string; environment?: Snapshot
-  endpoints: {host: string; port: number; steps: {
-    layer: string; state: string; milliseconds: number; detail: string; errorCode?: string; httpStatus?: number
-  }[]}[]
+  profileId: string
+  bindingState: Status['bindingState']
+  checkedAt: string
+  environment: Snapshot | null
+  endpoints: Endpoint[]
+  scopeVendor: string | null
+  appKey: string | null
+  vendorSummaries: {
+    vendor: Vendor
+    vendorName: string
+    overallState: DiagnosisState
+    firstFailedLayer: Layer | null
+    summary: string
+    endpoints: Endpoint[]
+  }[]
 }
 export type Connection = {
-  ruleName?: string; groupName?: string
-  id: number; generation: number; profileId: string; profileName: string; method: string
-  targetHost: string; targetPort: number; startedAtUtc: string; endedAtUtc?: string
-  bytesSent: number; bytesReceived: number; state: 'Active' | 'Failed' | 'Closed'; errorCode?: string
+  appKey: string
+  appName: string
+  summary: string | null
+  ruleName: string | null
+  groupName: string | null
+  id: number
+  generation: number
+  profileId: string
+  profileName: string
+  method: string
+  targetHost: string
+  targetPort: number
+  startedAtUtc: string
+  endedAtUtc: string | null
+  bytesSent: number
+  bytesReceived: number
+  state: 'Active' | 'Failed' | 'Closed'
+  errorCode: ErrorCode | null
 }
 export type Connections = {
-  active: Connection[]; recent: Connection[]; currentGeneration: number; activeCount: number
-  oldGenerationCount: number; totalBytesSent: number; totalBytesReceived: number
+  active: Connection[]
+  recent: Connection[]
+  currentGeneration: number
+  activeCount: number
+  oldGenerationCount: number
+  totalBytesSent: number
+  totalBytesReceived: number
 }
-export type Handshake = { success: boolean; latencyMs: number; stage: string; errorCode?: string; detail: string }
+export type Handshake = {
+  success: boolean
+  latencyMs: number
+  stage: 'Tcp' | 'Tls' | 'Auth' | 'Protocol' | 'Ready'
+  errorCode: ErrorCode | null
+  detail: string
+}
 export interface Status {
   generation: number
   activeProfileId: string
-  enabledRules?: number
+  enabledRules: number
   activeProfileName: string
   activeProtocol: Profile['protocol']
   bindingState: 'Unbound' | 'Listening' | 'Bound' | 'Degraded' | 'Failed'
   oldGenerationTunnels: number
   bytesSent: number
   bytesReceived: number
-  lastErrorCode?: string
+  lastErrorCode: ErrorCode | null
   address: string | null
   activeTunnels: number
   totalConnections: number
   lastConnection: string | null
 }
 export interface Installation {
-  kind: 'MsixStore' | 'MsixOffline' | 'CodexCli' | 'ClaudeCli' | 'AntigravityCli' | 'GeminiCli' | 'Portable' | 'StandaloneExe' | 'Custom'
-  vendor: string
-  displayName?: string
+  kind:
+    | 'MsixStore'
+    | 'MsixOffline'
+    | 'CodexCli'
+    | 'ClaudeCli'
+    | 'AntigravityCli'
+    | 'GeminiCli'
+    | 'Portable'
+    | 'StandaloneExe'
+    | 'Custom'
+  appKey: string
+  vendor: Vendor
+  displayName?: string | null
   isCli: boolean
   executable: string
   version?: string
@@ -68,7 +171,7 @@ export interface Snapshot {
   process: Key[]
   user: Key[]
   hkcuWrites: number
-  findings?: {scope: string; key: string; status: string; differs: boolean}[]
+  findings?: { scope: string; key: string; status: string; differs: boolean }[] | null
 }
 export type Mode = 'BridgeDirect' | 'BridgeProxy' | 'CleanLaunch' | 'FollowDefault'
 export type Prefs = {
@@ -76,6 +179,8 @@ export type Prefs = {
   language: 'zh-CN' | 'en-US'
   personaMode: 'Guardian' | 'Professional'
   minimizeToTrayOnClose: boolean
+  budgetCurrency: string
+  onboardingCompleted: boolean
 }
 export type Profile = {
   id: string
@@ -91,31 +196,234 @@ export type Profile = {
 }
 export type Draft = Profile & { username?: string; password?: string; clearCredential?: boolean }
 export type Policy = {
-  enabled:boolean; failClosedOnLaunch:boolean; pinExitIp:boolean; pinnedExitIp:string|null
-  tripOnIpDrift:boolean; rejectDirectLeak:boolean; allowedCountries:string[]; blockedCountries:string[]; checkIntervalSeconds:number
+  enabled: boolean
+  failClosedOnLaunch: boolean
+  pinExitIp: boolean
+  pinnedExitIp: string | null
+  tripOnIpDrift: boolean
+  rejectDirectLeak: boolean
+  allowedCountries: string[]
+  blockedCountries: string[]
+  checkIntervalSeconds: number
 }
-type Identity = {exitIp:string; countryCode?:string; region?:string; organization?:string; asn?:string; checkedAtUtc:string; directLeak:boolean; directIp?:string}
+export type Identity = {
+  exitIp: string
+  countryCode: string | null
+  region: string | null
+  organization: string | null
+  asn: string | null
+  checkedAtUtc: string
+  directLeak: boolean
+  directIp: string | null
+}
+type CageState = 'Disabled' | 'Armed' | 'Verifying' | 'Clear' | 'Tripped'
+type Trip =
+  | 'None'
+  | 'IpDrift'
+  | 'GeoViolation'
+  | 'DirectLeak'
+  | 'ProxyDropped'
+  | 'AuthFailed'
+  | 'ManualLock'
+  | 'SystemResumed'
+  | 'NetworkChanged'
 export type Cage = {
-  state:string; lastTrippedAtUtc?:string; tripReason:string; baseline?:Identity; lastCheck?:Identity; consecutiveFailures:number; totalTrips:number
-  recentEvents:{timestampUtc:string; state:string; reason:string; previousIp?:string; currentIp?:string; countryCode?:string; closedConnections:number}[]
+  state: CageState
+  lastTrippedAtUtc: string | null
+  tripReason: Trip
+  baseline: Identity | null
+  lastCheck: Identity | null
+  consecutiveFailures: number
+  totalTrips: number
+  recentEvents: {
+    timestampUtc: string
+    state: CageState
+    reason: Trip
+    previousIp: string | null
+    currentIp: string | null
+    countryCode: string | null
+    closedConnections: number
+    summary: string
+  }[]
 }
+export type Protection = 'Verified' | 'Unverified' | 'Tripped' | 'Unprotected'
+export type Reason =
+  | 'None'
+  | 'NotLaunchedByRelay'
+  | 'ExternalInstanceRunning'
+  | 'SingleInstanceReused'
+  | 'UnguardedLaunchMode'
+  | 'CageDisabled'
+  | 'ExitNotVerified'
+  | 'SystemResumed'
+  | 'NetworkChanged'
+  | 'BridgeStopped'
+  | 'CageTripped'
+export type ChannelConfig = {
+  appKey: string
+  displayName: string
+  vendor: Vendor
+  profileId: string | null
+  isolateBridge: boolean
+  useGlobalRules: boolean
+  cageGuardEnabled: boolean
+}
+export type Channel = Pick<ChannelConfig, 'appKey' | 'displayName' | 'vendor' | 'useGlobalRules'> &
+  Pick<
+    Status,
+    | 'generation'
+    | 'bindingState'
+    | 'activeTunnels'
+    | 'oldGenerationTunnels'
+    | 'totalConnections'
+    | 'bytesSent'
+    | 'bytesReceived'
+    | 'lastErrorCode'
+  > & {
+    isolated: boolean
+    configuredProfileId: string | null
+    effectiveProfileId: string
+    effectiveProfileName: string
+    effectiveProtocol: Profile['protocol']
+    bridgeAddress: string | null
+    protection: Protection
+    protectionReason: Reason
+    cageState: CageState
+    tripReason: Trip
+    lastCheck: Identity | null
+    managedRunning: boolean
+    externalInstanceDetected: boolean
+    managedPid: number | null
+    lastLaunchedAtUtc: string | null
+  }
+export type Lifecycle = 'Active' | 'Paused' | 'CanceledUntilExpiry' | 'Trial' | 'Expired'
 export type Plan = {
-  id:string; name:string; vendor:string; planTier:string; renewalDate:string; billingCycle:string; cycleDays:number
-  autoRenew:boolean; price:number; currency:string; monthlyTokenBudget:number|null; notes:string
+  id: string
+  name: string
+  vendor: Vendor
+  planTier: string
+  renewalDate: string
+  billingCycle: 'Monthly' | 'Yearly' | 'CustomDays' | 'Prepaid'
+  cycleDays: number
+  autoRenew: boolean
+  price: number
+  currency: string
+  monthlyTokenBudget: number | null
+  notes: string
+  lifecycleState: Lifecycle
+  pausedAt: string | null
+  isStudentOrPromo: boolean
+  discountLabel: string | null
+  promoEndsOn: string | null
+  nextRenewalPrice: number | null
+  exchangeRateToBase: number | null
 }
-type Tokens = {input:number; cached:number; cacheWrite:number; output:number; reasoning:number; total:number}
-type Windows = {today:Tokens; fiveHours:Tokens; sevenDays:Tokens; thirtyDays:Tokens}
-export type Rate = {usedPercent:number; windowMinutes:number; resetsAt?:string}
+export type Source = {
+  source: string
+  availability: 'Available' | 'NoRecords' | 'DirectoryMissing' | 'ParsePartial' | 'Unavailable'
+  confidence: 'ExactIncremental' | 'Estimated' | 'ActivityOnly' | 'Unknown'
+  lastEventAtUtc: string | null
+  filesScanned: number
+  eventsParsed: number
+  skippedLines: number
+  note: string | null
+}
+export type Forecast = {
+  baseCurrency: string
+  fxRatesUpdatedDate: string
+  hasUnconvertedCurrencies: boolean
+  currentMonthlyEquivalent: number
+  nextMonthProjectedSpend: number
+  upcoming30DayCashflow: number
+  perCurrencyMonthly: Record<string, number>
+  activeCount: number
+  pausedCount: number
+  canceledUntilExpiryCount: number
+  expiringSoonCount: number
+  priceChangeCount: number
+}
+type Pricing = {
+  version: string
+  updatedDate: string
+  currency: string
+  note: string
+  rates: {
+    modelPattern: string
+    label: string
+    inputPerMillion: number
+    outputPerMillion: number
+    cacheReadPerMillion: number
+    cacheWritePerMillion: number
+  }[]
+}
+type Tokens = {
+  input: number
+  cached: number
+  cacheWrite: number
+  output: number
+  reasoning: number
+  total: number
+}
+type Windows = { today: Tokens; fiveHours: Tokens; sevenDays: Tokens; thirtyDays: Tokens }
+export type Rate = {
+  usedPercent: number
+  windowMinutes: number
+  resetsAt: string | null
+  remainingSeconds: number | null
+}
 export type Usage = {
-  scannedAt:string; skipped:number; codex:Windows; claude:Windows
-  rateLimits?:{timestamp:string; planType?:string; primary?:Rate; secondary?:Rate; credits?:{balance?:string; unlimited:boolean; hasCredits:boolean}}
-  models:{model:string; tokens:Tokens; sharePercent:number; estimatedUsd:number}[]
-  activity:{source:string; entries:number; day:number; week:number; month:number}[]
-  subscriptions:{plan:Plan; daysRemaining:number; progressPercent:number; expiryStatus:string}[]
+  scannedAt: string
+  skipped: number
+  codex: Windows
+  claude: Windows
+  rateLimits: {
+    timestamp: string
+    planType: string | null
+    primary: Rate | null
+    secondary: Rate | null
+    credits: { balance: string | null; unlimited: boolean; hasCredits: boolean } | null
+  } | null
+  codexStatus: Source | null
+  claudeStatus: Source | null
+  geminiStatus: Source | null
+  pricingTable: Pricing | null
+  forecast: Forecast | null
+  models: {
+    model: string
+    tokens: Tokens
+    sharePercent: number
+    estimatedUsd: number
+    pricingMatched: boolean
+    estimatedUsdNullable: number | null
+  }[]
+  activity: { source: string; entries: number; day: number; week: number; month: number }[]
+  subscriptions: {
+    plan: Plan
+    daysRemaining: number
+    progressPercent: number
+    expiryStatus: 'Active' | 'ExpiringSoon' | 'Critical' | 'Expired'
+    lifecycleState: Lifecycle
+    hasPriceChange: boolean
+    promoEndingSoon: boolean
+    effectiveNextPrice: number
+    statusHint: string | null
+  }[]
 }
 export type Config = {
-  settings: { cagePolicy:Policy; subscriptions:Plan[]; rules: Rule[]; failoverGroups: Group[]; hotkeys: Hotkeys; activeProfileId: string; uiPreferences: Prefs; profiles: Profile[]; customInstallations: string[] }
-  warning?: { code: string; quarantinePath: string; restoredBackup: boolean }
+  settings: {
+    schemaVersion: number
+    clientChannels: ChannelConfig[]
+    cagePolicy: Policy
+    subscriptions: Plan[]
+    rules: Rule[]
+    failoverGroups: Group[]
+    hotkeys: Hotkeys
+    activeProfileId: string
+    uiPreferences: Prefs
+    profiles: Profile[]
+    customInstallations: string[]
+  }
+  warning?: { code: string; quarantinePath: string; restoredBackup: boolean } | null
 }
 export type Legacy = {
   source: string
@@ -133,20 +441,92 @@ export type Candidate = {
   latencyMs: number
   alreadyImported: boolean
 }
-type Launch = { pid?: number; alreadyRunning: boolean }
-type Methods = {
-  'cage.status':[undefined,Cage]
-  'cage.panicTrip':[undefined,Cage]
-  'cage.verifyNow':[undefined,Cage]
-  'cage.pinCurrent':[undefined,Cage]
-  'cage.resetBreaker':[{acceptNewIp:boolean},Cage]
-  'cage.updatePolicy':[Policy,Config]
-  'usage.scan':[undefined,Usage]
-  'subscriptions.save':[Plan,Config]
-  'subscriptions.delete':[{id:string},Config]
-  'subscriptions.renew':[{id:string},Config]
-  'rules.applyMultiAiPreset':[{targets:{vendor:string; action:string; targetId:string}[]},Config]
-  'system.getBootstrap': [undefined, { app: string; hotkeyConflict?: boolean; bridge: Status; config: Config }]
+export type LaunchOutcome = {
+  pid: number | null
+  alreadyRunning: boolean
+  externalInstanceDetected: boolean
+  appKey: string | null
+  laneAddress: string | null
+  protection: Protection
+  protectionReason: Reason
+  singleInstanceReused: boolean
+}
+export type VersionInfo = {
+  version: string
+  changelog: { version: string; highlightsZh: string[]; highlightsEn: string[] }[]
+  upgradeNoteZh: string
+  upgradeNoteEn: string
+  rollbackNoteZh: string
+  rollbackNoteEn: string
+}
+export type UpdateResult = {
+  currentVersion: string
+  latestVersion: string | null
+  hasUpdate: boolean
+  releaseUrl: string
+  publishedAtUtc: string | null
+  summary: string | null
+  error: string | null
+}
+export type Backup = { fileName: string; createdAtUtc: string; sizeBytes: number }
+export type ImportPreview = {
+  token: string
+  sourceName: string
+  exportedAtUtc: string | null
+  sourceAppVersion: string | null
+  profileCount: number
+  ruleCount: number
+  failoverGroupCount: number
+  channelCount: number
+  subscriptionCount: number
+  needsCredentialReentry: boolean
+  warnings: string[]
+}
+type Target = { appKey?: string }
+type Changed = { config: Config; status: Channel }
+type OptionalPrefs = Partial<Pick<Prefs, 'budgetCurrency' | 'onboardingCompleted'>> & { hotkeys?: Hotkeys }
+type PreferencesPatch = OptionalPrefs &
+  ({ budgetCurrency: string } | { onboardingCompleted: boolean } | { hotkeys: Hotkeys })
+type UpdatePreferences = Omit<Prefs, 'budgetCurrency' | 'onboardingCompleted'> & OptionalPrefs
+export type Methods = {
+  'channels.list': [undefined, Channel[]]
+  'channels.save': [ChannelConfig, Changed]
+  'channels.delete': [{ appKey: string }, Config]
+  'channels.activate': [
+    { appKey: string; profileId: string | null; switchMode: 'Graceful' | 'ReconnectOld' },
+    Changed,
+  ]
+  'channels.verifyNow': [Target, Cage]
+  'channels.pinCurrent': [Target, Cage]
+  'channels.panicTrip': [Target, Cage]
+  'channels.resetBreaker': [Target & { acceptNewIp?: boolean }, Cage]
+  'channels.reconnectOld': [Target, { closed: number; bridge: Status }]
+  'subscriptions.setLifecycle': [{ id: string; lifecycleState: Lifecycle }, Config]
+  'config.exportBackup': [
+    { toBackupDir: boolean },
+    { path: string | null; fileName: string | null; savedToDisk: boolean },
+  ]
+  'config.importPreview': [{ json?: string; sourceName?: string } | undefined, ImportPreview | null]
+  'config.importApply': [{ token: string }, { config: Config; rollbackBackupFile: string }]
+  'config.listBackups': [undefined, Backup[]]
+  'config.restoreBackup': [{ fileName: string }, { config: Config; previousBackupFile: string }]
+  'system.getVersionInfo': [undefined, VersionInfo]
+  'system.checkUpdate': [undefined, UpdateResult]
+  'cage.status': [undefined, Cage]
+  'cage.panicTrip': [undefined, Cage]
+  'cage.verifyNow': [undefined, Cage]
+  'cage.pinCurrent': [undefined, Cage]
+  'cage.resetBreaker': [{ acceptNewIp: boolean }, Cage]
+  'cage.updatePolicy': [Policy, Config]
+  'usage.scan': [undefined, Usage]
+  'subscriptions.save': [Plan, Config]
+  'subscriptions.delete': [{ id: string }, Config]
+  'subscriptions.renew': [{ id: string }, Config]
+  'rules.applyMultiAiPreset': [{ targets: { vendor: string; action: string; targetId: string }[] }, Config]
+  'system.getBootstrap': [
+    undefined,
+    { app: string; version: string; hotkeyConflict: boolean; bridge: Status; config: Config },
+  ]
   'discovery.scan': [undefined, Scan]
   'discovery.pickExecutable': [undefined, { path?: string }]
   'discovery.addCustom': [{ path: string }, Config]
@@ -155,7 +535,7 @@ type Methods = {
   'bridge.toggle': [{ enabled: boolean }, Status]
   'env.inspect': [undefined, Snapshot]
   'settings.get': [undefined, Config]
-  'settings.update': [Prefs & { hotkeys?: Hotkeys }, Config]
+  'settings.update': [UpdatePreferences | PreferencesPatch, Config]
   'rules.list': [undefined, Rule[]]
   'rules.save': [Rule, Config]
   'rules.delete': [{ id: string }, Config]
@@ -164,7 +544,10 @@ type Methods = {
   'failover.save': [Group, Config]
   'failover.delete': [{ id: string }, Config]
   'failover.health': [undefined, Health]
-  'diagnostics.run': [{ id: string }, Report]
+  'diagnostics.run': [
+    ({ id: string; appKey?: string } | { id?: string; appKey: string }) & { vendor?: Scope },
+    Report,
+  ]
   'diagnostics.exportReport': [undefined, { fileName: string; markdown: string }]
   'env.repairPreview': [undefined, Preview[]]
   'env.repairApply': [{ selected: Preview[]; confirmed: true }, Transaction]
@@ -176,18 +559,29 @@ type Methods = {
   'profiles.list': [undefined, Profile[]]
   'profiles.save': [Draft, Config]
   'profiles.delete': [{ id: string }, Config]
-  'profiles.activate': [{ id: string; switchMode: 'Graceful' | 'ReconnectOld' },
-    { config: Config; bridge: Status; switchResult: { generation: number; remainingOldConnections: number; closedOldConnections: number } }]
+  'profiles.activate': [
+    { id: string; switchMode: 'Graceful' | 'ReconnectOld' },
+    {
+      config: Config
+      bridge: Status
+      switchResult: {
+        generation: number
+        activeProfileId: string
+        remainingOldConnections: number
+        closedOldConnections: number
+      }
+    },
+  ]
   'profiles.testHandshake': [{ id: string }, Handshake]
-  'bridge.connections': [undefined, Connections]
+  'bridge.connections': [Target | undefined, Connections]
   'bridge.reconnectOld': [undefined, { bridge: Status; closed: number }]
-  'bridge.closeConnection': [{ id: number }, { bridge: Status; closed: boolean }]
+  'bridge.closeConnection': [{ id: number; appKey?: string }, { bridge: Status; closed: boolean }]
   'profiles.testTcp': [{ id: string }, { latencyMs: number }]
   'profiles.scanLocal': [undefined, Candidate[]]
   'legacy.preview': [undefined, Legacy[]]
   'legacy.import': [{ source: string }, Config]
-  'launch.start': [{ mode: Mode; target?: string }, Launch]
-  'launch.startCli': [{ mode: Mode; workingDirectory?: string; target?: string }, Launch]
+  'launch.start': [{ mode: Mode; target?: string }, LaunchOutcome]
+  'launch.startCli': [{ mode: Mode; workingDirectory?: string; target?: string }, LaunchOutcome]
   'launch.createShortcut': [undefined, boolean]
   'shell.openConfigDir': [undefined, boolean]
   'window.hideToTray': [undefined, boolean]
@@ -197,7 +591,7 @@ interface Response {
   id: number
   jsonrpc: '2.0'
   result?: unknown
-  error?: { data: string }
+  error?: { data: ErrorCode; message: string; code: number }
 }
 interface WebView {
   postMessage(request: { jsonrpc: '2.0'; id: number; method: Method; params?: unknown }): void
@@ -211,200 +605,48 @@ host?.addEventListener('message', ({ data }) => {
   if (data.jsonrpc === '2.0') pending.get(data.id)?.(data)
 })
 
-const keys = ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY'].map((key) => ({
-  key,
-  present: false,
-  hash: null,
-}))
-const mock: Status = { generation: 1, activeProfileId: 'direct', activeProfileName: 'Direct', activeProtocol: 'Direct',
-  bindingState: 'Unbound', oldGenerationTunnels: 0, bytesSent: 0, bytesReceived: 0, address: null, activeTunnels: 0, totalConnections: 0, lastConnection: null }
 export const initial: Config = {
   settings: {
-    cagePolicy:{ enabled:false, failClosedOnLaunch:true, pinExitIp:true, pinnedExitIp:null, tripOnIpDrift:true,
-      rejectDirectLeak:true, allowedCountries:[], blockedCountries:['CN','HK','MO','RU','KP','IR','BY'], checkIntervalSeconds:30 },
-    subscriptions:[],
+    cagePolicy: {
+      enabled: false,
+      failClosedOnLaunch: true,
+      pinExitIp: true,
+      pinnedExitIp: null,
+      tripOnIpDrift: true,
+      rejectDirectLeak: true,
+      allowedCountries: [],
+      blockedCountries: ['CN', 'HK', 'MO', 'RU', 'KP', 'IR', 'BY'],
+      checkIntervalSeconds: 30,
+    },
+    schemaVersion: 1,
+    clientChannels: [],
+    subscriptions: [],
     hotkeys: { enabled: false, toggleWindow: 'Ctrl+Alt+Y', toggleBridge: 'Ctrl+Alt+Shift+Y' },
-    rules: [], failoverGroups: [],
+    rules: [],
+    failoverGroups: [],
     activeProfileId: 'direct',
     uiPreferences: {
       theme: 'Dark',
       language: 'zh-CN',
       personaMode: 'Guardian',
       minimizeToTrayOnClose: true,
+      budgetCurrency: 'USD',
+      onboardingCompleted: false,
     },
     profiles: [{ id: 'direct', name: 'Direct', host: '', port: 0, protocol: 'Direct', notes: '' }],
     customInstallations: [],
   },
 }
-const config = structuredClone(initial)
-const custom = 'C:\\path\\to\\Portable.exe'
-const simulated:Cage = {state:'Disabled',tripReason:'None',totalTrips:0,consecutiveFailures:0,recentEvents:[]}
-function simulate(method: Method, params: unknown) {
-  const s = config.settings
-  function sync() {
-    const node = s.profiles.find(n => n.id === s.activeProfileId)!
-    Object.assign(mock, { activeProfileId: node.id, activeProfileName: node.name, activeProtocol: node.protocol })
-    mock.enabledRules = s.rules.filter(r=>r.enabled).length
-    mock.generation++
-  }
-  const p = params as Draft & Prefs & { enabled: boolean; path: string }
-  switch (method) {
-    case 'cage.status': return simulated
-    case 'cage.panicTrip':
-      simulated.state='Tripped'
-      simulated.tripReason='ManualLock'
-      return simulated
-    case 'cage.resetBreaker':
-    case 'cage.verifyNow':
-    case 'cage.pinCurrent':
-      simulated.state=s.cagePolicy.enabled?'Clear':'Disabled'
-      simulated.tripReason='None'
-      return simulated
-    case 'cage.updatePolicy': s.cagePolicy=params as Policy; break
-    case 'subscriptions.save':
-    case 'subscriptions.delete':
-      s.subscriptions=s.subscriptions.filter(x=>x.id!==p.id)
-      if(method==='subscriptions.save') s.subscriptions.push(params as Plan)
-      break
-    case 'usage.scan': {
-      const token={input:0,output:0,cached:0,cacheWrite:0,reasoning:0,total:0}
-      const usage={today:token,sevenDays:token,thirtyDays:token,fiveHours:token}
-      return {scannedAt:new Date().toISOString(),skipped:0,codex:usage,claude:usage,models:[],activity:[],
-        subscriptions:s.subscriptions.map(plan=>({plan,daysRemaining:Math.ceil((Date.parse(plan.renewalDate)-Date.now())/86400000),progressPercent:0}))}
-    }
-    case 'system.getBootstrap':
-      return { app: 'YueLing Relay', bridge: mock, config }
-    case 'bridge.toggle':
-      mock.bindingState = p.enabled ? 'Listening' : 'Unbound'
-      mock.address = p.enabled ? '127.0.0.1:52160' : null
-      return mock
-    case 'bridge.connections':
-      return { currentGeneration: mock.generation, activeCount: 0, oldGenerationCount: 0,
-        totalBytesSent: 0, totalBytesReceived: 0, active: [], recent: [] }
-    case 'bridge.reconnectOld':
-    case 'bridge.closeConnection':
-      return { closed: 0, bridge: mock }
-    case 'profiles.testHandshake':
-      return { success: true, latencyMs: 3, stage: 'Ready', detail: 'Ready' }
-    case 'bridge.status':
-      return mock
-    case 'env.inspect':
-      return { process: keys, user: keys, hkcuWrites: 0 }
-    case 'profiles.scanLocal':
-      return [
-        {
-          host: '127.0.0.1',
-          port: 7897,
-          suggestedProtocol: 'Http',
-          clientHint: 'Clash Verge',
-          latencyMs: 1,
-          alreadyImported: false,
-        },
-      ]
-    case 'profiles.testTcp':
-      return { latencyMs: 1 }
-    case 'profiles.list':
-      return s.profiles
-    case 'profiles.save': {
-      const { username, password, clearCredential, ...profile } = p
-      const prior = s.profiles.find(n => n.id === p.id)
-      profile.hasCredential = !clearCredential && p.authType !== 'None' && (!!(username && password) || !!prior?.hasCredential)
-      s.profiles = [...s.profiles.filter((i) => i.id !== p.id), profile]
-      if (p.id === s.activeProfileId) sync()
-      break
-    }
-    case 'profiles.delete':
-      s.profiles = s.profiles.filter((i) => i.id !== p.id)
-      if (s.activeProfileId === p.id) { s.activeProfileId = 'direct'; sync() }
-      break
-    case 'profiles.activate':
-      s.activeProfileId = p.id
-      sync()
-      return { config, bridge: mock, switchResult: { generation: mock.generation, remainingOldConnections: 0, closedOldConnections: 0 } }
-    case 'settings.update': {
-      const { hotkeys, ...ui } = params as Prefs & { hotkeys?: Hotkeys }
-      s.uiPreferences = ui
-      if (hotkeys) s.hotkeys = hotkeys
-      break
-    }
-    case 'rules.list': return s.rules
-    case 'rules.save':
-    case 'rules.delete':
-      s.rules = s.rules.filter(r => r.id !== p.id)
-      if (method === 'rules.save') s.rules.push(params as Rule)
-      sync()
-      break
-    case 'rules.applyPreset':
-      s.rules = ['auth.openai.com', 'ws.chatgpt.com', 'chatgpt.com', 'openai.com', 'oaistatic.com', 'oaiusercontent.com', ''].map((host, i) =>
-        ({ name: host || 'Direct', id: String(i), enabled: true, priority: host ? 10+i : 10000, pattern: host,
-          matchType: !host ? 'Default' : i < 2 ? 'ExactDomain' : 'DomainSuffix',
-          action: host ? 'Profile' : 'Direct', targetId: host ? (params as {proxyTargetId:string}).proxyTargetId : null }))
-      sync()
-      break
-    case 'failover.list': return s.failoverGroups
-    case 'failover.save':
-    case 'failover.delete':
-      s.failoverGroups = s.failoverGroups.filter(g => g.id !== p.id)
-      if (method === 'failover.save') s.failoverGroups.push(params as Group)
-      sync()
-      break
-    case 'failover.health': return {}
-    case 'diagnostics.run':
-      return { bindingState: mock.bindingState, checkedAt: new Date().toISOString(), profileId: p.id,
-        endpoints: [{host:'api.openai.com', port:443, steps: ['LocalNetwork','ProxyConfig','ProxyDns','ProxyTcp',
-          'ProxyHandshake','ProxyAuth','TunnelConnect','TargetTls','HttpReachability'].map(layer =>
-          ({ layer, state:'Passed', milliseconds:3, detail:'OK' }))}] }
-    case 'diagnostics.exportReport': return { fileName:'Preview', markdown:'# YueLing Relay · Preview' }
-    case 'logs.recent':
-    case 'env.repairPreview':
-    case 'env.repairTransactions': return []
-    case 'shell.openLogsDir':
-    case 'shell.openReportsDir': return true
-    case 'discovery.pickExecutable':
-      return { path: custom }
-    case 'discovery.addCustom':
-      s.customInstallations = [custom]
-      break
-    case 'discovery.removeCustom':
-      s.customInstallations = []
-      break
-    case 'discovery.scan':
-      return {
-        installations: [
-          {
-            vendor:'Codex', displayName:'Codex Desktop', isCli:false, kind: 'MsixStore',
-            executable: 'app/ChatGPT.exe',
-            version: '26.1215.9514.0',
-            packageFamilyName: 'OpenAI.Codex_demo',
-            executionAlias: 'chatgpt-desktop.exe',
-            capabilities: { supportsAliasLaunch: true },
-          },
-          ...[...s.customInstallations, 'C:\\path\\to\\codex.cmd'].map((executable) => ({
-            executable,
-            vendor:executable===custom?'Custom':'Codex',isCli:executable!==custom,displayName:executable===custom?'Portable':'Codex CLI',
-            kind: executable === custom ? 'Custom' : 'CodexCli',
-            capabilities: { supportsExeLaunch: true },
-          })),
-        ],
-        cliConfigExists: true,
-      }
-    case 'legacy.preview':
-      return [{ source: '%APPDATA%\\CodexProxySwitcher\\settings.json', exists: false }]
-    case 'launch.start':
-    case 'launch.startCli':
-      return { pid: 1234, alreadyRunning: false }
-    case 'window.hideToTray':
-    case 'launch.createShortcut':
-    case 'shell.openConfigDir':
-      return true
-  }
-  return config
-}
+const simulation = preview
+  ? import('./preview').then((module) =>
+      module.createPreview(initial, new URLSearchParams(window.location?.search).has('setup')),
+    )
+  : null
 export function rpc<M extends Method>(
   method: M,
-  ...args: Methods[M][0] extends undefined ? [] : [Methods[M][0]]
+  ...args: undefined extends Methods[M][0] ? [Methods[M][0]?] : [Methods[M][0]]
 ): Promise<Methods[M][1]> {
-  if (!host) return Promise.resolve(structuredClone(simulate(method, args[0])) as Methods[M][1])
+  if (!host) return simulation!.then((simulate) => structuredClone(simulate(method, args[0])) as Methods[M][1])
   const requestId = ++id
   return new Promise((resolve, reject) => {
     const timer = setTimeout(
@@ -412,7 +654,16 @@ export function rpc<M extends Method>(
         pending.delete(requestId)
         reject(new Error('YL3004'))
       },
-      method === 'discovery.pickExecutable' ? 181000 : method.startsWith('launch.') || method.startsWith('cage.') || method === 'usage.scan' ? 111000 : method === 'diagnostics.run' ? 61000 : 16000,
+      ['discovery.pickExecutable', 'config.exportBackup', 'config.importPreview'].includes(method)
+        ? 181000
+        : method.startsWith('channels.') ||
+            method.startsWith('launch.') ||
+            method.startsWith('cage.') ||
+            method === 'usage.scan'
+          ? 111000
+          : method === 'diagnostics.run'
+            ? 61000
+            : 16000,
     )
     pending.set(requestId, (reply) => {
       clearTimeout(timer)
