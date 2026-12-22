@@ -16,7 +16,18 @@ type T = PanelProps['t']
 export type Live = { channels: Channel[]; reload: () => Promise<void>; cage?: Cage; status?: Status }
 export function reason(t: T, r: Reason) {
   const reasons: Record<Reason, string> = {
-    None: t('当前出口已通过核验', 'The current exit passed verification.'),
+    None: t(
+      '已观察到通道流量。专属通道在本次启动后、当前路由下已建立新隧道，出口核验有效。回环端口无法证明进程身份，也不能保证该应用的所有请求都经过代理。',
+      'Channel traffic observed. The isolated channel established a new tunnel on the current route after launch and the exit is verified. A loopback port cannot prove process identity or guarantee that all requests from this app use the proxy.',
+    ),
+    SharedBridge: t(
+      '共享桥无法区分具体应用流量，请为该客户端开启独立通道。',
+      'Shared bridge cannot attribute traffic to a specific app; enable an isolated channel.',
+    ),
+    AwaitingTraffic: t(
+      '出口已核验，等待观察到本次启动的新建隧道（若客户端绕过代理直连，状态将停留在此）。',
+      'Exit verified; awaiting new established traffic from this launch (stays here if the client bypasses the proxy).',
+    ),
     NotLaunchedByRelay: t('尚未经月玲灵枢启动', 'Not launched through YueLing Relay.'),
     ExternalInstanceRunning: t(
       '检测到外部直接运行的实例，未经过月玲灵枢',
@@ -37,16 +48,19 @@ export function reason(t: T, r: Reason) {
   return reasons[r]
 }
 const levels: Protection[] = ['Verified', 'Unverified', 'Tripped', 'Unprotected']
-export function globalLevel(c?: Cage, s?: Status): Protection | undefined {
+type BadgeLevel = Protection | 'ExitVerified'
+export function globalLevel(c?: Cage, s?: Status): BadgeLevel | undefined {
   if (!c) return
   if (c.state === 'Tripped') return 'Tripped'
   if (!s) return
   if (!s.address || c.state === 'Disabled') return 'Unprotected'
-  return c.state === 'Clear' ? 'Verified' : 'Unverified'
+  if (s.bindingState === 'Failed' || s.bindingState === 'Unbound') return 'Unverified'
+  return c.state === 'Clear' ? 'ExitVerified' : 'Unverified'
 }
-export function ProtectionBadge({ t, level, count }: { t: T; level?: Protection; count?: number }) {
+export function ProtectionBadge({ t, level, count }: { t: T; level?: BadgeLevel; count?: number }) {
   const names = {
-    Verified: t('已验证', 'Verified'),
+    ExitVerified: t('出口已核验', 'Exit verified'),
+    Verified: t('已观察到通道流量', 'Channel traffic observed'),
     Unverified: t('未验证', 'Unverified'),
     Tripped: t('已熔断', 'Tripped'),
     Unprotected: t('不受保护', 'Unprotected'),
@@ -67,14 +81,14 @@ export function ScopeNote({ t, legend = false }: { t: T; legend?: boolean }) {
             <ProtectionBadge key={x} t={t} level={x} />
           ))}
           <small>
-            {t('未验证需复检，熔断会阻止桥接流量。', 'Recheck unverified exits. A trip blocks bridge traffic.')}
+            {t('未验证时请查看通道原因。熔断会阻止桥接流量。', 'Check each unverified channel for details. A trip blocks bridge traffic.')}
           </small>
         </div>
       )}
       <p>
         {t(
-          '只保护从这里启动且通过验证的代理连接。外部实例或旧窗口可能绕过保护，请先保存工作，关闭旧窗口后从这里重启。',
-          'Only verified bridge traffic from Relay launches is covered. For external or reused windows, save your work, close the old windows manually and relaunch here.',
+          '通道流量只说明本次启动后，专属通道在当前路由建立了新隧道。回环端口无法证明进程身份或保证所有请求都经过代理。外部实例或旧窗口可能绕过代理，请保存工作，关闭旧窗口后从这里重启。',
+          'Traffic means a new tunnel opened on the isolated channel and current route after launch. A loopback port cannot prove process identity or guarantee that all requests use the proxy. For external or reused windows, save your work, close them and relaunch here.',
         )}
       </p>
     </div>
@@ -86,7 +100,7 @@ export function Totals({ channels, t, open }: { channels: Channel[]; t: T; open:
       <div className="row">
         <button className="link" onClick={open}>
           <ShieldCheck />
-          {t('受保护范围总览', 'Protection overview')}
+          {t('通道状态总览', 'Channel overview')}
         </button>
         <div className="actions">
           {levels.map((x) => (
@@ -106,8 +120,8 @@ export function Totals({ channels, t, open }: { channels: Channel[]; t: T; open:
               'External windows are unprotected. Save, close them and relaunch here.',
             )
           : t(
-              '仅保护从这里启动且通过验证的连接。外部窗口不受保护。',
-              'Only verified connections launched here are covered. External windows are unprotected.',
+              '通道流量不能证明进程身份，也不能保证所有请求都经过代理。',
+              'Channel traffic cannot prove process identity or guarantee that all requests use the proxy.',
             )}
       </small>
     </section>
@@ -192,7 +206,7 @@ export function Matrix(props: Live & PanelProps) {
         <Network />
         {t('通道结界', 'Channel protection')}
       </h2>
-      <ScopeNote t={t} legend />
+      <ScopeNote t={t} />
       <p>
         {t(
           '下方是最近验证的 IP。验证会访问第三方 IP 服务，防裸连还会直连一次做对比。全局熔断后无法启动任何工具。',
@@ -217,6 +231,7 @@ export function Matrix(props: Live & PanelProps) {
                 : t('未检测', 'Not checked')}
             </small>
           </div>
+          {'protectionReason' in row && <small>{reason(t, row.protectionReason)}</small>}
           <LaneActions {...props} appKey={row.appKey} locked={row.cageState === 'Tripped'} />
         </div>
       ))}
@@ -320,6 +335,23 @@ function Lane({
         <p>
           {reason(t, c.protectionReason)} {c.lastErrorCode}
         </p>
+      </div>
+      <div className="actions">
+        <span className="tag">
+          {c.exitVerified ? t('出口已核验', 'Exit verified') : t('出口未核验', 'Exit unverified')}
+        </span>
+        <span className="tag">
+          {!c.isolated
+            ? t('共享流量无法归属', 'Shared traffic unattributable')
+            : c.channelTrafficObserved
+              ? t('已观察到新隧道', 'New tunnel observed')
+              : t('未观察到新隧道', 'No new tunnel observed')}
+        </span>
+        <span className="tag warn">
+          {c.processIdentityConfirmed
+            ? t('进程身份已证实', 'Process identity confirmed')
+            : t('进程身份未证实', 'Process identity unconfirmed')}
+        </span>
       </div>
       <div className="readings">
         <div>

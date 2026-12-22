@@ -133,6 +133,8 @@ export interface Status {
   address: string | null
   activeTunnels: number
   totalConnections: number
+  establishedTunnels: number
+  currentGenerationEstablishedTunnels: number
   lastConnection: string | null
 }
 export interface Installation {
@@ -260,6 +262,8 @@ export type Reason =
   | 'NetworkChanged'
   | 'BridgeStopped'
   | 'CageTripped'
+  | 'SharedBridge'
+  | 'AwaitingTraffic'
 export type ChannelConfig = {
   appKey: string
   displayName: string
@@ -277,6 +281,7 @@ export type Channel = Pick<ChannelConfig, 'appKey' | 'displayName' | 'vendor' | 
     | 'activeTunnels'
     | 'oldGenerationTunnels'
     | 'totalConnections'
+    | 'establishedTunnels'
     | 'bytesSent'
     | 'bytesReceived'
     | 'lastErrorCode'
@@ -289,6 +294,9 @@ export type Channel = Pick<ChannelConfig, 'appKey' | 'displayName' | 'vendor' | 
     bridgeAddress: string | null
     protection: Protection
     protectionReason: Reason
+    exitVerified: boolean
+    channelTrafficObserved: boolean
+    processIdentityConfirmed: boolean
     cageState: CageState
     tripReason: Trip
     lastCheck: Identity | null

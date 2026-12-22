@@ -6,7 +6,16 @@ namespace YueLingRelay.Platform.Windows;
 
 public sealed record RunningProcessStatus(int[] ManagedPids, int[] ExternalPids);
 public sealed record ManagedLaunch(int Pid, LaunchMode Mode, DateTimeOffset StartedAtUtc, string? LaneAddress,
-    long InitialConnections, bool SingleInstanceReused, bool Exited);
+    long InitialConnections, bool SingleInstanceReused, bool Exited, long InitialEstablishedTunnels = 0,
+    long LaunchGeneration = 0, bool IsolatedLane = false)
+{
+    // Traffic is a fact about this listener, independent of any later exit recheck.
+    public bool HasObservedTraffic(bool isolated, BridgeStatus? status) =>
+        isolated && IsolatedLane && !SingleInstanceReused && Mode is LaunchMode.BridgeDirect or LaunchMode.BridgeProxy &&
+        status is { Address: not null, CurrentGenerationEstablishedTunnels: > 0 } && status.Address == LaneAddress &&
+        (status.Generation > LaunchGeneration ||
+         status.Generation == LaunchGeneration && status.EstablishedTunnels > InitialEstablishedTunnels);
+}
 
 public sealed class ManagedProcessTracker
 {
@@ -14,12 +23,13 @@ public sealed class ManagedProcessTracker
     public ManagedLaunch? Last(string appKey) => launches.GetValueOrDefault(appKey);
 
     public ManagedLaunch Record(string key, LaunchResult result, LaunchMode mode, DateTimeOffset started,
-        string? address, long before, long after, bool cli)
+        string? address, long before, long after, bool cli, long initialEstablishedTunnels = 0,
+        long launchGeneration = 0, bool isolatedLane = false)
     {
         bool reused = !cli && result.ExitCode == 0 && before == after &&
             (result.ExitAfter ?? DateTimeOffset.UtcNow - started) <= TimeSpan.FromMilliseconds(2500);
         return launches[key] = new(result.Pid, mode, result.StartedAtUtc ?? started, address, before,
-            reused, result.ExitCode != null);
+            reused, result.ExitCode != null, initialEstablishedTunnels, launchGeneration, isolatedLane);
     }
 
     public RunningProcessStatus Inspect(AppInstallation app, CancellationToken token)
@@ -41,7 +51,8 @@ public sealed class ManagedProcessTracker
     }
 
     public static (ProtectionLevel Level, ProtectionReason Reason) EvaluateProtection(ManagedLaunch? launch,
-        bool running, bool external, string? address, CageStatus? cage, bool globalTripped = false)
+        bool running, bool external, string? address, CageStatus? cage, bool globalTripped = false,
+        bool isolated = false, BridgeStatus? status = null)
     {
         if (globalTripped || cage?.State == CageState.Tripped)
             return (ProtectionLevel.Tripped, ProtectionReason.CageTripped);
@@ -52,17 +63,22 @@ public sealed class ManagedProcessTracker
         if (launch.Mode is LaunchMode.FollowDefault or LaunchMode.CleanLaunch)
             return (ProtectionLevel.Unprotected, ProtectionReason.UnguardedLaunchMode);
         if (!running || launch.Exited) return (ProtectionLevel.Unprotected, ProtectionReason.NotLaunchedByRelay);
-        if (address == null || launch.LaneAddress != address)
+        if (address == null || launch.LaneAddress != address || status?.BindingState is BindingState.Failed or BindingState.Unbound)
             return (ProtectionLevel.Unverified, ProtectionReason.BridgeStopped);
         if (cage == null || cage.State == CageState.Disabled)
             return (ProtectionLevel.Unverified, ProtectionReason.CageDisabled);
-        if (cage.State == CageState.Clear) return (ProtectionLevel.Verified, ProtectionReason.None);
-        return (ProtectionLevel.Unverified, cage.TripReason switch
-        {
-            CageTripReason.SystemResumed => ProtectionReason.SystemResumed,
-            CageTripReason.NetworkChanged => ProtectionReason.NetworkChanged,
-            _ => ProtectionReason.ExitNotVerified
-        });
+        if (cage.State != CageState.Clear)
+            return (ProtectionLevel.Unverified, cage.TripReason switch
+            {
+                CageTripReason.SystemResumed => ProtectionReason.SystemResumed,
+                CageTripReason.NetworkChanged => ProtectionReason.NetworkChanged,
+                _ => ProtectionReason.ExitNotVerified
+            });
+        if (!isolated || !launch.IsolatedLane)
+            return (ProtectionLevel.Unverified, ProtectionReason.SharedBridge);
+        return launch.HasObservedTraffic(isolated, status)
+            ? (ProtectionLevel.Verified, ProtectionReason.None)
+            : (ProtectionLevel.Unverified, ProtectionReason.AwaitingTraffic);
     }
 }
 

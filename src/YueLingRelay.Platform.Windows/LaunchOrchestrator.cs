@@ -7,7 +7,7 @@ public sealed record LaunchOutcome(int? Pid, bool AlreadyRunning, bool ExternalI
     string? AppKey = null, string? LaneAddress = null, ProtectionLevel Protection = ProtectionLevel.Unprotected,
     ProtectionReason ProtectionReason = ProtectionReason.NotLaunchedByRelay, bool SingleInstanceReused = false);
 public sealed class LaunchOrchestrator(IProxyBridge bridge, IProcessLauncher launcher, ICredentialStore? credentials = null,
-    ICageGuard? cage = null, ManagedProcessTracker? tracker = null, bool routePrepared = false)
+    ICageGuard? cage = null, ManagedProcessTracker? tracker = null, bool routePrepared = false, bool isolated = false)
 {
     private readonly ManagedProcessTracker processes = tracker ?? new();
 
@@ -56,9 +56,10 @@ public sealed class LaunchOrchestrator(IProxyBridge bridge, IProcessLauncher lau
                     ProtectionReason.ExternalInstanceRunning);
             if (running.ManagedPids.Length != 0)
             {
+                var current = bridge.Status;
                 var state = ManagedProcessTracker.EvaluateProtection(processes.Last(app.AppKey), true, false,
-                    bridge.Status.Address, cage?.Status);
-                return new(null, true, false, app.AppKey, bridge.Status.Address, state.Level, state.Reason);
+                    current.Address, cage?.Status, bridge.IsBreakerTripped, isolated, current);
+                return new(null, true, false, app.AppKey, current.Address, state.Level, state.Reason);
             }
         }
         IPEndPoint? endpoint = null;
@@ -81,11 +82,11 @@ public sealed class LaunchOrchestrator(IProxyBridge bridge, IProcessLauncher lau
         }
         if (bridge.IsBreakerTripped || cage?.Status.State == CageState.Tripped) throw new ProxyException(ErrorCode.YL3020);
         var started = DateTimeOffset.UtcNow;
-        var before = bridge.Status.TotalConnections;
+        var before = bridge.Status;
         var result = await launcher.LaunchAsync(new(target, mode, endpoint, TimeSpan.FromSeconds(5),
             WorkingDirectory: workingDirectory, CliPath: cli ? app.Executable : null, ObserveStartup: !cli), ct);
-        var launch = processes.Record(app.AppKey, result, mode, started, endpoint?.ToString(), before,
-            bridge.Status.TotalConnections, cli);
+        var launch = processes.Record(app.AppKey, result, mode, started, endpoint?.ToString(), before.TotalConnections,
+            bridge.Status.TotalConnections, cli, before.EstablishedTunnels, before.Generation, isolated);
         bool live = !launch.Exited, external = false;
         if (live && result.StartedAtUtc != null)
         {
@@ -93,8 +94,9 @@ public sealed class LaunchOrchestrator(IProxyBridge bridge, IProcessLauncher lau
             live = observed.ManagedPids.Length > 0;
             external = observed.ExternalPids.Length > 0;
         }
+        var status = bridge.Status;
         var protection = ManagedProcessTracker.EvaluateProtection(launch, live, external,
-            bridge.Status.Address, cage?.Status, bridge.IsBreakerTripped);
+            status.Address, cage?.Status, bridge.IsBreakerTripped, isolated, status);
         return new(result.Pid, false, external, app.AppKey, launch.LaneAddress, protection.Level,
             protection.Reason, launch.SingleInstanceReused);
     }

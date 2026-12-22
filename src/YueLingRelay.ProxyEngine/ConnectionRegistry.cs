@@ -10,6 +10,7 @@ internal sealed class ConnectionRegistry(RouteSnapshotStore store, string appKey
     private readonly Queue<ConnectionRecord> recent = new();
     private static long sequence;
     private long sent, received;
+    private long established, generationEstablished;
     private string AppKey => appKey;
     internal volatile string AppName = appName;
     private BindingState state;
@@ -83,6 +84,7 @@ internal sealed class ConnectionRegistry(RouteSnapshotStore store, string appKey
         private readonly DateTimeOffset start = DateTimeOffset.UtcNow;
         private long up, down;
         public bool RejectDirect { get; init; }
+        public bool Established { get; set; }
         public long Id => id;
         public RouteSnapshot Route { get; } = route;
         public volatile RouteSnapshot Selected = route;
@@ -140,7 +142,11 @@ internal sealed class ConnectionRegistry(RouteSnapshotStore store, string appKey
     {
         lock (sync)
         {
-            if (state is BindingState.Failed or BindingState.Unbound || item.Route.Generation != store.Current.Generation) return;
+            if (state is BindingState.Failed or BindingState.Unbound || item.Route.Generation != store.Current.Generation ||
+                item.Established || item.Stop.IsCancellationRequested || !active.ContainsKey(item.Id)) return;
+            item.Established = true;
+            established++;
+            generationEstablished++;
             last = $"{item.Method} {item.Record().TargetHost}";
             state = BindingState.Bound;
             error = null;
@@ -172,7 +178,7 @@ internal sealed class ConnectionRegistry(RouteSnapshotStore store, string appKey
             var route = store.Current;
             return new(address, active.Count, total, last, route.Generation, route.ProfileId, route.ProfileName,
                 route.Profile.Protocol, Old(route.Generation), Interlocked.Read(ref sent), Interlocked.Read(ref received),
-                state, error, route.Rules.Count(r => r.Enabled));
+                state, error, route.Rules.Count(r => r.Enabled), established, generationEstablished);
         }
     }
 
@@ -206,6 +212,7 @@ internal sealed class ConnectionRegistry(RouteSnapshotStore store, string appKey
             if (guarded) mode = SwitchMode.ReconnectOld;
             generation = checked(store.Current.Generation + 1);
             store.Exchange(next with { Generation = generation });
+            generationEstablished = 0;
             if (state is BindingState.Bound or BindingState.Degraded) SetState(BindingState.Listening, address: address);
         }
         int closed = mode == SwitchMode.ReconnectOld ? await CloseAsync(null, ct, generation) : 0;

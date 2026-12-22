@@ -6,7 +6,7 @@ using YueLingRelay.Desktop;
 using YueLingRelay.Platform.Windows;
 using YueLingRelay.ProxyEngine;
 
-public sealed class ChannelTests : IDisposable
+public sealed partial class ChannelTests : IDisposable
 {
     private readonly DirectoryInfo root = Directory.CreateTempSubdirectory();
     public void Dispose() => root.Delete(true);
@@ -77,7 +77,7 @@ public sealed class ChannelTests : IDisposable
         var launch = new ManagedLaunch(1, LaunchMode.BridgeProxy, DateTimeOffset.UtcNow, "127.0.0.1:2345", 0, false, false);
         var clear = new CageStatus(CageState.Clear, CageTripReason.None, null, null, 0, 0, null, []);
         var address = launch.LaneAddress;
-        Assert.Equal((ProtectionLevel.Verified, ProtectionReason.None),
+        Assert.Equal((ProtectionLevel.Unverified, ProtectionReason.SharedBridge),
             ManagedProcessTracker.EvaluateProtection(launch, true, false, address, clear));
         Assert.Equal(ProtectionReason.NotLaunchedByRelay,
             ManagedProcessTracker.EvaluateProtection(null, false, false, address, clear).Reason);

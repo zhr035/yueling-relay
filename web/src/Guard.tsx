@@ -10,7 +10,6 @@ export function label(t: Text, code?: string) {
     Disabled: '已关闭',
     Armed: '待核验',
     Verifying: '核验中',
-    Clear: '核验通过',
     Tripped: '已熔断',
     None: '通过',
     IpDrift: '出口 IP 漂移',
@@ -22,6 +21,7 @@ export function label(t: Text, code?: string) {
     SystemResumed: '系统休眠唤醒',
     NetworkChanged: '网络变动',
   }
+  if (code === 'Clear') return t('出口已核验', 'Exit verified')
   return code ? t(names[code] ?? code, code.replace(/([a-z])([A-Z])/g, '$1 $2')) : '—'
 }
 type Controls = { cage?: Cage; setCage: (s: Cage) => void; panic: () => void }
@@ -76,7 +76,7 @@ export function Guard(props: PanelProps & Controls & Live) {
       await props.reload()
       say(
         pin
-          ? t('已验证并锁定本次出口 IP', 'Verified and pinned for this run')
+          ? t('已核验并锁定本次出口 IP', 'Exit IP verified and pinned for this run')
           : t('出口核验通过', 'Exit verified'),
       )
     })

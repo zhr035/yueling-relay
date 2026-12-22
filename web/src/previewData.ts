@@ -40,6 +40,14 @@ export const version: VersionInfo = {
   ],
 }
 export const vendors: Exclude<Vendor, 'Custom'>[] = ['Codex', 'Claude', 'Gemini', 'Antigravity', 'Cursor']
+// Simulated launches in installation order. Only successful connections supply traffic evidence.
+export const sampleChannels = [
+  { profileId: 'tokyo', scenario: 'connected' },
+  { profileId: 'sg', scenario: 'networkChanged' },
+  { profileId: 'local', scenario: 'idle' },
+  { profileId: null, scenario: 'external' },
+  { profileId: null, scenario: 'shared' },
+] as const
 export const custom = 'C:\\Apps\\Demo\\Portable.exe'
 export function installations(withCustom: boolean): Installation[] {
   const apps: Vendor[] = withCustom ? [...vendors, 'Custom'] : vendors

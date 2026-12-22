@@ -88,7 +88,8 @@ public sealed record AppInstallation(InstallationKind Kind, string Executable, L
 public sealed record DiscoveryResult(IReadOnlyList<AppInstallation> Installations, bool CliConfigExists, bool LegacyConfigExists);
 public sealed record BridgeStatus(string? Address, int ActiveTunnels, long TotalConnections, string? LastConnection,
     long Generation, string ActiveProfileId, string ActiveProfileName, ProxyProtocol ActiveProtocol,
-    int OldGenerationTunnels, long BytesSent, long BytesReceived, BindingState BindingState, ErrorCode? LastErrorCode, int EnabledRules = 0);
+    int OldGenerationTunnels, long BytesSent, long BytesReceived, BindingState BindingState, ErrorCode? LastErrorCode,
+    int EnabledRules = 0, long EstablishedTunnels = 0, long CurrentGenerationEstablishedTunnels = 0);
 public sealed record ProxyKeyState(string Key, bool Present, string? Hash);
 public sealed record EnvironmentSnapshot(ProxyKeyState[] Process, ProxyKeyState[] User, int HkcuWrites = 0, EnvironmentFinding[]? Findings = null);
 public sealed record LaunchRequest(string Executable, LaunchMode Mode, IPEndPoint? Bridge, TimeSpan Timeout,

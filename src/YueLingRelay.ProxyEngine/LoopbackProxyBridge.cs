@@ -139,6 +139,7 @@ public sealed class LoopbackProxyBridge(RouteSnapshotStore? routes = null, IUpst
                 if (failures == threshold) registry.SetState(BindingState.Listening, address: local.ToString());
                 failures = 0;
                 delay = initialDelay;
+                // Count every accept for single-instance detection. Only Ready records established traffic.
                 Interlocked.Increment(ref total);
                 pending.Add(ObserveAsync(HandleAsync(client, local, token), "Connection", token));
             }
@@ -211,7 +212,8 @@ public sealed class LoopbackProxyBridge(RouteSnapshotStore? routes = null, IUpst
                 var response = await HttpProxyUpstreamConnector.ResponseAsync(remote, header.Token);
                 Health.Report(entry.Selected.ProfileId, null);
                 started = true;
-                registry.Ready(entry);
+                // A gateway error must still reach the HTTP client, but cannot attest to a working tunnel.
+                if (response.Status is >= 200 and < 500) registry.Ready(entry);
                 await stream.WriteAsync(response.Header, ct);
                 await stream.WriteAsync(response.Prefix, ct);
                 entry.Count(response.Header.Length + response.Prefix.Length, false);

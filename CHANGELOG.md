@@ -6,6 +6,7 @@
 
 | 类别 / Category | 中文 | English |
 | --- | --- | --- |
+| P0-2 修复 / Fix | 通道状态分别显示出口核验、通道流量与进程身份。仅当出口核验有效，且专属通道在本次启动后、当前路由代次成功建立新隧道时，才显示「已观察到通道流量」。共享桥、端口扫描、失败握手和旧隧道均不算应用流量证据。回环端口无法证实进程身份或保证所有请求都经过代理。 | Channel status separates exit verification, traffic and process identity. “Channel traffic observed” requires a verified exit and a new tunnel on the isolated channel in the current route generation after launch. Shared traffic, port scans, failed handshakes and old tunnels do not qualify. Loopback ports cannot prove process identity or guarantee that all requests use the proxy. |
 | 安装 / Installation | 新增当前用户级 Windows x64 安装包，支持原地升级。保留自包含便携包，两版共用用户数据。 | Per-user Windows x64 Setup supports in-place upgrades. The self-contained portable ZIP shares the same user data. |
 | 更新 / Updates | 支持代理桥优先、GitHub 直连与镜像下载。启动检查可选，下载和安装需确认。官方摘要随下载核验，安装前再次核对大小与 SHA-256。 | Choose Relay first, direct GitHub or a binary mirror. Startup checks are optional. Users initiate downloads and installation. Setup size and SHA-256 are rechecked before launch. |
 | 首页 / Home | 四个常用入口加一个可展开的进阶工具菜单。首页三步选节点、启动 AI、看保护范围与额度。 | Four main pages and one expandable menu put route selection, launch, coverage and quota on Home. |

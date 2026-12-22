@@ -113,7 +113,10 @@ export function launchModes(t: T) {
   return {
     BridgeProxy: [
       t('走代理启动（推荐）', 'Use proxy (recommended)'),
-      t('仅该工具走代理，不改系统代理', 'Only this tool uses the proxy. System settings stay unchanged.'),
+      t(
+        '客户端遵循配置时，仅该工具走代理，不改系统代理。客户端仍可能直连。',
+        'Only this tool uses the proxy settings supplied at launch. System settings stay unchanged. The client may still connect directly.',
+      ),
     ],
     BridgeDirect: [
       t('直连启动', 'Start direct'),

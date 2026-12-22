@@ -37,8 +37,10 @@ public sealed partial class HostBridge
         var status = lane?.Bridge.Status;
         var cage = lane?.Cage.Status;
         var global = Pool.GlobalCage.Status;
+        bool tripped = global.State == CageState.Tripped || Pool.GlobalBridge.IsBreakerTripped ||
+            lane?.Bridge.IsBreakerTripped == true;
         var protection = ManagedProcessTracker.EvaluateProtection(launch, managed, external, status?.Address, cage,
-            global.State == CageState.Tripped);
+            tripped, config.IsolateBridge, status);
         if (global.State == CageState.Tripped) cage = global;
         var route = settings.Profiles.Single(x => x.Id == (config.ProfileId ?? settings.ActiveProfileId));
         return new(config.AppKey, config.DisplayName, config.Vendor, config.IsolateBridge,
@@ -50,7 +52,10 @@ public sealed partial class HostBridge
             protection.Level, protection.Reason,
             cage?.State ?? (settings.CagePolicy.Enabled && config.CageGuardEnabled ? CageState.Armed : CageState.Disabled),
             cage?.TripReason ?? CageTripReason.None, cage?.LastCheck, managed, external,
-            managed ? launch?.Pid : null, launch?.StartedAtUtc);
+            managed ? launch?.Pid : null, launch?.StartedAtUtc, status?.EstablishedTunnels ?? 0,
+            ExitVerified: cage?.State == CageState.Clear && !tripped,
+            ChannelTrafficObserved: launch?.HasObservedTraffic(config.IsolateBridge, status) == true,
+            ProcessIdentityConfirmed: false);
     }
 
     private async Task<object> SaveChannelAsync(RelaySettings settings, ClientChannelConfig channel,
@@ -87,7 +92,7 @@ public sealed partial class HostBridge
             if (mode == LaunchMode.BridgeDirect && channel.ProfileId != null) mode = LaunchMode.BridgeProxy;
         }
         var launch = new LaunchOrchestrator(lane?.Bridge ?? bridge, launcher ?? new ChildProcessLauncher(), secrets,
-            lane?.Cage ?? pool?.GlobalCage ?? sentinel, tracker, routePrepared: lane != null);
+            lane?.Cage ?? pool?.GlobalCage ?? sentinel, tracker, routePrepared: lane != null, isolated: lane != null);
         return await launch.StartAsync(app, mode, settings, ct, workingDirectory);
     }
 }

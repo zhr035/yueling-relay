@@ -636,7 +636,7 @@ export function Console({ startConfig = initial }: { startConfig?: typeof initia
               </>
             ) : cage?.lastCheck && cage.state === 'Clear' ? (
               <small>
-                {t('最近验证', 'Last verified')} · {cage.lastCheck.exitIp} · {cage.lastCheck.countryCode} ·{' '}
+                {t('最近核验的出口', 'Last verified exit')} · {cage.lastCheck.exitIp} · {cage.lastCheck.countryCode} ·{' '}
                 {t('纯净度未检测', 'Purity not checked')}
               </small>
             ) : (
@@ -729,8 +729,12 @@ export function Console({ startConfig = initial }: { startConfig?: typeof initia
               <b>{status?.activeTunnels ?? '—'}</b>
             </div>
             <div>
-              <small>{t('累计连接', 'Total connections')}</small>
+              <small>{t('累计 TCP 接入', 'TCP accepts')}</small>
               <b>{status?.totalConnections ?? '—'}</b>
+            </div>
+            <div>
+              <small>{t('已建隧道 · 当前代次 / 累计', 'Established tunnels · current route / total')}</small>
+              <b>{status?.currentGenerationEstablishedTunnels ?? '—'} / {status?.establishedTunnels ?? '—'}</b>
             </div>
           </div>
           <details>

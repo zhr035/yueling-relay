@@ -20,7 +20,7 @@ import type {
   Report,
 } from './rpc'
 import { today, demoPlans, scanUsage, shift } from './previewUsage'
-import { version, installations, custom, diagnose } from './previewData'
+import { version, installations, custom, diagnose, sampleChannels } from './previewData'
 const keys = ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY'].map((key) => ({
   key,
   present: false,
@@ -75,8 +75,8 @@ export function createPreview(initial: Config, fresh = false) {
     appKey: app.appKey,
     vendor: app.vendor,
     displayName: app.displayName!,
-    isolateBridge: true,
-    profileId: ['tokyo', 'sg', 'local', null, 'tokyo'][i],
+    isolateBridge: sampleChannels[i]?.scenario !== 'shared',
+    profileId: sampleChannels[i]?.profileId ?? null,
     useGlobalRules: false,
     cageGuardEnabled: true,
   }))
@@ -99,13 +99,8 @@ export function createPreview(initial: Config, fresh = false) {
   const guards = new Map([['global', global]])
   const generations = new Map<string, number>()
   const gen = (key: string) => generations.get(key) ?? 3
-  const external = fresh ? null : apps()[3].appKey
-  const managed = new Set(
-    apps()
-      .filter((_, i) => !fresh && i < 3)
-      .map((a) => a.appKey),
-  )
-  const bypass = new Set<string>()
+  let external: string | undefined
+  const managed = new Map<string, { lane: string | null; generation: number; established: number; started: string }>()
   let online = !fresh
   const globalAddress = () => (online ? 'localhost:52160' : null)
   const active: Connection[] = [],
@@ -122,11 +117,6 @@ export function createPreview(initial: Config, fresh = false) {
       guards.set(key, c)
     }
     return guards.get(key)!
-  }
-  if (!fresh) {
-    const sample = lane(apps()[1].appKey)
-    sample.state = 'Armed'
-    sample.tripReason = 'NetworkChanged'
   }
   function snapshot(key?: string) {
     const filter = (r: Connection) => !key || r.appKey === key
@@ -145,6 +135,7 @@ export function createPreview(initial: Config, fresh = false) {
   function status(key = 'global'): Status {
     const rows = snapshot(key),
       node = profile(key)
+    const established = [...rows.active, ...rows.recent].filter((r) => r.state !== 'Failed')
     const address =
       key === 'global' ? globalAddress() : 'localhost:' + (53210 + apps().findIndex((a) => a.appKey === key))
     return {
@@ -160,6 +151,8 @@ export function createPreview(initial: Config, fresh = false) {
       address,
       activeTunnels: rows.activeCount,
       totalConnections: rows.activeCount + rows.recent.length,
+      establishedTunnels: established.length,
+      currentGenerationEstablishedTunnels: established.filter((r) => r.generation === gen(key)).length,
       lastConnection: null,
       lastErrorCode: null,
     }
@@ -171,25 +164,24 @@ export function createPreview(initial: Config, fresh = false) {
       const key = isolated ? a.appKey : 'global',
         bridge = status(key)
       const g = global.state === 'Tripped' ? global : lane(key)
-      const running = managed.has(a.appKey)
-      const reason: Reason =
-        g.state === 'Tripped'
-          ? 'CageTripped'
-          : a.appKey === external
-            ? 'ExternalInstanceRunning'
-            : !running
-              ? 'NotLaunchedByRelay'
-              : bypass.has(a.appKey)
-                ? 'UnguardedLaunchMode'
-                : !bridge.address
-                  ? 'BridgeStopped'
-                  : g.state === 'Disabled'
-                    ? 'CageDisabled'
-                    : g.state === 'Clear'
-                      ? 'None'
-                      : g.tripReason === 'NetworkChanged'
-                        ? 'NetworkChanged'
-                        : 'ExitNotVerified'
+      const launch = managed.get(a.appKey)
+      const running = !!launch
+      const channelTrafficObserved =
+        isolated && launch?.lane === key && bridge.currentGenerationEstablishedTunnels > 0 &&
+        (bridge.generation > launch.generation ||
+          (bridge.generation === launch.generation && bridge.establishedTunnels > launch.established))
+      let reason: Reason
+      if (g.state === 'Tripped') reason = 'CageTripped'
+      else if (a.appKey === external) reason = 'ExternalInstanceRunning'
+      else if (!launch) reason = 'NotLaunchedByRelay'
+      else if (!launch.lane) reason = 'UnguardedLaunchMode'
+      else if (!bridge.address || launch.lane !== key) reason = 'BridgeStopped'
+      else if (g.state === 'Disabled') reason = 'CageDisabled'
+      else if (g.state !== 'Clear')
+        reason = g.tripReason === 'NetworkChanged' || g.tripReason === 'SystemResumed'
+          ? g.tripReason : 'ExitNotVerified'
+      else if (!isolated) reason = 'SharedBridge'
+      else reason = channelTrafficObserved ? 'None' : 'AwaitingTraffic'
       return {
         appKey: a.appKey,
         displayName: a.displayName!,
@@ -206,6 +198,10 @@ export function createPreview(initial: Config, fresh = false) {
         activeTunnels: bridge.activeTunnels,
         oldGenerationTunnels: bridge.oldGenerationTunnels,
         totalConnections: bridge.totalConnections,
+        establishedTunnels: bridge.establishedTunnels,
+        exitVerified: g.state === 'Clear',
+        channelTrafficObserved,
+        processIdentityConfirmed: false,
         bytesSent: bridge.bytesSent,
         bytesReceived: bridge.bytesReceived,
         lastErrorCode: bridge.lastErrorCode,
@@ -224,11 +220,10 @@ export function createPreview(initial: Config, fresh = false) {
         managedRunning: running,
         externalInstanceDetected: a.appKey === external,
         managedPid: running ? 4120 + i : null,
-        lastLaunchedAtUtc: running ? started : null,
+        lastLaunchedAtUtc: launch?.started ?? null,
       }
     })
   }
-  const started = now()
   function connect(key: string, name: string, old = false) {
     const node = old ? s.profiles[2] : profile(key)
     const id = active.length + recent.length + 1
@@ -242,7 +237,7 @@ export function createPreview(initial: Config, fresh = false) {
       method: 'CONNECT',
       targetHost: 'api' + id + '.demo.example',
       targetPort: 443,
-      startedAtUtc: new Date(Date.now() - id * 13000).toISOString(),
+      startedAtUtc: now(),
       bytesSent: 21351 * id,
       bytesReceived: 523987 * id,
       state: 'Active',
@@ -253,9 +248,31 @@ export function createPreview(initial: Config, fresh = false) {
       errorCode: null,
     })
   }
-  for (const c of channels()) if (c.managedRunning) connect(c.appKey, c.displayName)
+  function recordLaunch(appKey: string, key: string, bypass = false) {
+    managed.set(appKey, {
+      lane: bypass ? null : key,
+      generation: gen(key),
+      established: status(key).establishedTunnels,
+      started: now(),
+    })
+  }
   if (!fresh) {
-    connect('global', 'Shared Bridge')
+    apps().forEach((app, i) => {
+      const scenario = sampleChannels[i]?.scenario
+      if (!scenario) return
+      const key = scenario === 'shared' ? 'global' : app.appKey
+      const g = lane(key)
+      if (scenario === 'external') {
+        external = app.appKey
+        return
+      }
+      recordLaunch(app.appKey, key)
+      if (scenario !== 'idle') connect(key, key === 'global' ? 'Shared Bridge' : app.displayName!)
+      if (scenario === 'networkChanged') {
+        g.state = 'Armed'
+        g.tripReason = 'NetworkChanged'
+      }
+    })
     connect(apps()[0].appKey, 'Codex Desktop', true)
   }
   function close(key?: string, id?: number, all = false) {
@@ -552,9 +569,9 @@ export function createPreview(initial: Config, fresh = false) {
         if (global.state === 'Tripped' || lane(laneKey).state === 'Tripped') throw Error('YL3020')
         const alreadyRunning = managed.has(k) || k === external
         if (!alreadyRunning) {
-          managed.add(k)
-          if (p.mode === 'CleanLaunch' || p.mode === 'FollowDefault') bypass.add(k)
-          else {
+          const bypass = p.mode === 'CleanLaunch' || p.mode === 'FollowDefault'
+          recordLaunch(k, laneKey, bypass)
+          if (!bypass) {
             if (laneKey === 'global') online = true
             const g = lane(laneKey)
             if (g.state !== 'Disabled') {

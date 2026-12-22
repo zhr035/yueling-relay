@@ -115,8 +115,8 @@ internal sealed class TrayService : IDisposable
                         counts[(int)Enum.Parse<ProtectionLevel>(item.GetProperty("protection").GetString()!)]++;
                 }
                 var prefix = anyTripped() ? T("已熔断", "Tripped") : "YueLing Relay";
-                notify.Text = $"{prefix} · " + T($"已验证 {counts[0]} / 未验证 {counts[1]} / 已熔断 {counts[2]} / 不受保护 {counts[3]}",
-                    $"Verified {counts[0]} / Unverified {counts[1]} / Tripped {counts[2]} / Unprotected {counts[3]}");
+                notify.Text = $"{prefix} · " + T($"已观察到通道流量 {counts[0]} / 未验证 {counts[1]} / 已熔断 {counts[2]} / 不受保护 {counts[3]}",
+                    $"Channel traffic observed {counts[0]} / Unverified {counts[1]} / Tripped {counts[2]} / Unprotected {counts[3]}");
             }
             catch (OperationCanceledException) { System.Diagnostics.Trace.TraceInformation("Tray refresh cancelled"); }
             catch (Exception e) { System.Diagnostics.Trace.TraceError("Tray refresh: {0}", e.GetType().Name); }

@@ -54,7 +54,8 @@ public enum ProtectionLevel { Verified, Unverified, Tripped, Unprotected }
 public enum ProtectionReason
 {
     None, NotLaunchedByRelay, ExternalInstanceRunning, SingleInstanceReused, UnguardedLaunchMode,
-    CageDisabled, ExitNotVerified, SystemResumed, NetworkChanged, BridgeStopped, CageTripped
+    CageDisabled, ExitNotVerified, SystemResumed, NetworkChanged, BridgeStopped, CageTripped,
+    SharedBridge, AwaitingTraffic
 }
 
 public sealed record AppChannelStatus(string AppKey, string DisplayName, AiVendor Vendor, bool Isolated,
@@ -63,4 +64,5 @@ public sealed record AppChannelStatus(string AppKey, string DisplayName, AiVendo
     int ActiveTunnels, int OldGenerationTunnels, long TotalConnections, long BytesSent, long BytesReceived,
     ErrorCode? LastErrorCode, ProtectionLevel Protection, ProtectionReason ProtectionReason, CageState CageState,
     CageTripReason TripReason, EgressIdentity? LastCheck, bool ManagedRunning, bool ExternalInstanceDetected,
-    int? ManagedPid, DateTimeOffset? LastLaunchedAtUtc);
+    int? ManagedPid, DateTimeOffset? LastLaunchedAtUtc, long EstablishedTunnels = 0,
+    bool ExitVerified = false, bool ChannelTrafficObserved = false, bool ProcessIdentityConfirmed = false);
