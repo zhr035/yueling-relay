@@ -15,6 +15,7 @@
 | 入门 / Quickstart | 更新四步向导、六张模拟预览截图、演示动图与图文上手指南。 | Updated four-step setup, six preview screenshots, a walkthrough GIF and an illustrated guide. |
 | 测试与安全 / Tests & security | 增加更新来源与文件校验、IP 情报、凭据排除和界面预览测试。发布流程在证明前与下载后复核双包与清单，为三份文件生成 SLSA 构建来源证明。 | Added update, IP lookup, secret exclusion and preview tests. Release checks run before attestation and after artifact download. Provenance covers both binaries and the manifest. |
 | 监听修复 / Listener fix (P0-1) | 代理桥遇到临时套接字错误时按 10 毫秒至 1 秒指数退避重试。连续失败 5 次后报告 YL3001，启用结界时须在恢复后重新验证。不可恢复的故障会释放监听端口，旧隧道结束不再覆盖失败状态，支持安全重启。 | The bridge retries transient socket errors with exponential backoff from 10 ms to 1 s. Five consecutive failures trigger YL3001. Cage Guard requires fresh verification after recovery. Fatal errors release the listening port for a safe restart, and closing old tunnels no longer overwrites the failure state. |
+| P0-3 修复 / Fix | 明文 HTTP 请求开始写入后不再自动重放。有效的 502/503 原样透传，407 标记认证错误（YL3010），收到响应头前断连、响应头损坏（YL3012）或超时（YL3004）会计入节点健康。新增本地回环测试，覆盖 CONNECT 故障转移与 30 秒冷却恢复。 | Plain HTTP requests are never retried once writing begins. Valid 502/503 responses pass through unchanged. A 407 marks an authentication error (YL3010). Disconnects before the response, malformed headers (YL3012) and response timeouts (YL3004) count toward upstream health. Local loopback tests cover CONNECT failover and recovery after the 30-second cooldown. |
 
 ## v2.1.0
 

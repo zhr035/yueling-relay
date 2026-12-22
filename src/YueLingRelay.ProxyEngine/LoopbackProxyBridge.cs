@@ -10,7 +10,7 @@ public sealed class LoopbackProxyBridge(RouteSnapshotStore? routes = null, IUpst
     string appKey = "global", string appName = "Shared Bridge") : IProxyBridge
 {
     private readonly ConnectionRegistry registry = new(routes ?? new(), appKey, appName);
-    public ProfileHealthTracker Health { get; } = new();
+    public ProfileHealthTracker Health { get; internal init; } = new();
     private readonly IUpstreamConnector upstream = connector ?? new CompositeUpstreamConnector();
     private readonly SemaphoreSlim gate = new(1, 1);
     private CancellationTokenSource? lifetime;
@@ -170,6 +170,7 @@ public sealed class LoopbackProxyBridge(RouteSnapshotStore? routes = null, IUpst
         using var setup = CancellationTokenSource.CreateLinkedTokenSource(token);
         setup.CancelAfter(TimeSpan.FromSeconds(15));
         bool started = false;
+        bool pendingBody = false;
         ConnectionRegistry.Entry? entry = null;
         ErrorCode? failure = null;
         try
@@ -177,6 +178,7 @@ public sealed class LoopbackProxyBridge(RouteSnapshotStore? routes = null, IUpst
             if (locked) throw new ProxyException(ErrorCode.YL3020);
             var stream = client.GetStream();
             var request = await ProxyRequest.ReadAsync(stream, setup.Token);
+            pendingBody = request.Length > request.Prefix.Length;
             entry = registry.Register(request, token);
             using var cancelSetup = entry.Stop.Token.Register(setup.Cancel);
             using var abortClient = entry.Stop.Token.Register(client.Dispose);
@@ -209,7 +211,25 @@ public sealed class LoopbackProxyBridge(RouteSnapshotStore? routes = null, IUpst
             async Task ReadResponse(CancellationToken ct)
             {
                 using var header = CancellationTokenSource.CreateLinkedTokenSource(setup.Token, ct);
-                var response = await HttpProxyUpstreamConnector.ResponseAsync(remote, header.Token);
+                (int Status, ReadOnlyMemory<byte> Header, ReadOnlyMemory<byte> Prefix) response;
+                try
+                {
+                    response = await HttpProxyUpstreamConnector.ResponseAsync(remote, header.Token, plainHttp: true);
+                }
+                catch (Exception ex) when (!ct.IsCancellationRequested && !entry.Stop.IsCancellationRequested &&
+                    ex is IOException or SocketException or OperationCanceledException)
+                {
+                    // Only the upstream response is pending here. Routing reports its own failures.
+                    var code = ex switch
+                    {
+                        ProxyException proxy => proxy.Code,
+                        OperationCanceledException => ErrorCode.YL3004,
+                        _ => ErrorCode.YL3012
+                    };
+                    Health.Report(entry.Selected.ProfileId, code);
+                    if (ex is OperationCanceledException) throw new ProxyException(code);
+                    throw;
+                }
                 Health.Report(entry.Selected.ProfileId, null);
                 started = true;
                 // A gateway error must still reach the HTTP client, but cannot attest to a working tunnel.
@@ -219,6 +239,7 @@ public sealed class LoopbackProxyBridge(RouteSnapshotStore? routes = null, IUpst
                 entry.Count(response.Header.Length + response.Prefix.Length, false);
             }
 
+            pendingBody = false; // The upload pump now owns any remaining body.
             await ForwardAsync(stream, remote, request, target.Shutdown,
                 () => client.Client.Shutdown(SocketShutdown.Send), entry.Stop.Token, entry, httpProxy ? ReadResponse : null);
         }
@@ -232,8 +253,6 @@ public sealed class LoopbackProxyBridge(RouteSnapshotStore? routes = null, IUpst
                 OperationCanceledException when entry == null => ErrorCode.YL3004,
                 _ => started ? ErrorCode.YL3001 : ErrorCode.YL3012
             };
-            if (failure == ErrorCode.YL3010 && entry?.Method == "HTTP")
-                Health.Report(entry.Selected.ProfileId, failure);
             string status = failure switch
             {
                 ErrorCode.YL1001 or ErrorCode.YL3015 => "400 Bad Request",
@@ -252,9 +271,9 @@ public sealed class LoopbackProxyBridge(RouteSnapshotStore? routes = null, IUpst
                     var responseStream = client.GetStream();
                     await responseStream.WriteAsync(Encoding.ASCII.GetBytes(
                         $"HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"), deadline.Token);
-                    if (failure == ErrorCode.YL3020)
+                    if (failure == ErrorCode.YL3020 || pendingBody)
                     {
-                        // FIN after the response. Discard pending input to avoid a Windows RST masking the 503.
+                        // An early rejection can leave unread upload bytes. Avoid a Windows RST masking the error.
                         client.Client.Shutdown(SocketShutdown.Send);
                         deadline.CancelAfter(300);
                         try { await responseStream.CopyToAsync(Stream.Null, 4096, deadline.Token); }

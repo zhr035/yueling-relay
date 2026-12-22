@@ -51,9 +51,7 @@ internal sealed record ProxyRequest(string Host, int Port, byte[]? OriginHeader,
         var retained = new StringBuilder();
         foreach (string line in lines.Skip(1))
         {
-            int separator = line.IndexOf(':');
-            if (separator <= 0 || !Token(line[..separator]) || line.Any(c => char.IsControl(c) && c != '\t'))
-                throw new InvalidDataException();
+            int separator = FieldSeparator(line);
             string value = line[(separator + 1)..].Trim(' ', '\t');
             switch (line[..separator].ToLowerInvariant())
             {
@@ -109,6 +107,14 @@ internal sealed record ProxyRequest(string Host, int Port, byte[]? OriginHeader,
         string absolute = $"{parts[0]} {uri.AbsoluteUri}" + origin[origin.IndexOf(" HTTP/1.1", StringComparison.Ordinal)..];
         return new(uri.IdnHost, uri.Port, Encoding.Latin1.GetBytes(origin + "Connection: close\r\n\r\n"),
             length ?? 0, prefix, Encoding.Latin1.GetBytes(absolute));
+    }
+
+    internal static int FieldSeparator(string line)
+    {
+        int separator = line.IndexOf(':');
+        if (separator <= 0 || !Token(line[..separator]) || line.Any(c => char.IsControl(c) && c != '\t'))
+            throw new InvalidDataException();
+        return separator;
     }
 
     private static bool Token(string s) => s.Length != 0 &&

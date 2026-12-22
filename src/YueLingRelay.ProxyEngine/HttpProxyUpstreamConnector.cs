@@ -32,7 +32,11 @@ public sealed class HttpProxyUpstreamConnector(ICredentialProvider? provider = n
             target?.Stage?.Invoke(DiagnosticLayer.ProxyAuth);
             var stream = connection.Stream;
             if (target?.AbsoluteHeader != null)
+            {
+                // A failed write can still have sent part of the business request.
+                target.BeginHttpWrite?.Invoke();
                 await stream.WriteAsync(target.AbsoluteHeader, ct);
+            }
             else
             {
                 // OPTIONS * probes the proxy itself without contacting a third-party destination.
@@ -69,15 +73,22 @@ public sealed class HttpProxyUpstreamConnector(ICredentialProvider? provider = n
     private static string Authority(string host, int port) => host.Contains(':') ? $"[{host}]:{port}" : $"{host}:{port}";
 
     internal static async Task<(int Status, ReadOnlyMemory<byte> Header, ReadOnlyMemory<byte> Prefix)> ResponseAsync(
-        Stream stream, CancellationToken ct, bool proxy = true)
+        Stream stream, CancellationToken ct, bool proxy = true, bool plainHttp = false)
     {
         try
         {
             var (header, prefix) = await ProxyRequest.ReadHeaderAsync(stream, ct);
-            var line = Encoding.Latin1.GetString(header.Span).Split("\r\n", 2)[0].Split(' ', 3);
+            var lines = Encoding.Latin1.GetString(header.Span[..^4]).Split("\r\n", plainHttp ? int.MaxValue : 2);
+            var line = lines[0].Split(' ', 3);
             if (line.Length < 2 || line[0] is not ("HTTP/1.0" or "HTTP/1.1") || line[1].Length != 3 ||
                 !int.TryParse(line[1], NumberStyles.None, CultureInfo.InvariantCulture, out int status))
                 throw new ProxyException(ErrorCode.YL3012);
+            if (plainHttp)
+            {
+                if (status is < 100 or > 599 || lines[0].Any(c => char.IsControl(c) && c != '\t'))
+                    throw new ProxyException(ErrorCode.YL3012);
+                foreach (string field in lines.Skip(1)) ProxyRequest.FieldSeparator(field);
+            }
             if (proxy && status == 407) throw new ProxyException(ErrorCode.YL3010, HandshakeStage.Auth);
             return (status, header, prefix);
         }

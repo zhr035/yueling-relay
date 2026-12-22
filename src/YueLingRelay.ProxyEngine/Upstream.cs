@@ -9,6 +9,7 @@ namespace YueLingRelay.ProxyEngine;
 public sealed record Destination(string Host, int Port, byte[]? AbsoluteHeader = null)
 {
     internal Action<DiagnosticLayer>? Stage { get; init; }
+    internal Action? BeginHttpWrite { get; init; }
 }
 
 public sealed class UpstreamConnection(TcpClient client) : IDisposable

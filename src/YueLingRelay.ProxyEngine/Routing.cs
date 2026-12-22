@@ -116,6 +116,9 @@ internal sealed class RoutedConnector(IUpstreamConnector connector, ProfileHealt
 
         var group = snapshot.FailoverGroups.Single(g => g.Id == rule.TargetId);
         entry.GroupName = group.Name;
+        bool httpWriteStarted = false;
+        if (target.AbsoluteHeader != null)
+            target = target with { BeginHttpWrite = () => httpWriteStarted = true };
         ErrorCode? last = null, skipped = null;
         // Reserve a share of the setup budget for each remaining candidate.
         var slice = TimeSpan.FromSeconds(13.0 / (group.ProfileIds.Length + (group.AllowDirectFallback ? 1 : 0)));
@@ -132,6 +135,7 @@ internal sealed class RoutedConnector(IUpstreamConnector connector, ProfileHealt
             {
                 last = (e as ProxyException)?.Code ?? ErrorCode.YL3012;
                 health.Report(id, last);
+                if (httpWriteStarted) throw;
             }
         }
         if (entry.RejectDirect || !group.AllowDirectFallback) throw new ProxyException(last ?? skipped ?? ErrorCode.YL3012);
