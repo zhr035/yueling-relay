@@ -16,7 +16,7 @@ public sealed class AppBridgePool : IAsyncDisposable
     private readonly Lock sync = new();
     private readonly Dictionary<string, Lane> lanes = new(StringComparer.OrdinalIgnoreCase);
     private readonly IUpstreamConnector connector;
-    private readonly IEgressProbe probe;
+    private readonly SharedEgressProbe probe;
     private readonly ISystemEventSource? events;
     private readonly Lane global;
     private RelaySettings current = RelaySettings.Default;
@@ -30,9 +30,27 @@ public sealed class AppBridgePool : IAsyncDisposable
     public AppBridgePool(IUpstreamConnector? connector = null, IEgressProbe? probe = null, ISystemEventSource? events = null)
     {
         this.connector = connector ?? new CompositeUpstreamConnector();
-        this.probe = probe ?? new HttpEgressProbe(this.connector);
+        this.probe = SharedEgressProbe.For(probe ?? new HttpEgressProbe(this.connector));
         this.events = events;
         global = Create(null);
+        if (events != null)
+        {
+            events.SystemResumed += Resume;
+            events.NetworkChanged += Network;
+        }
+    }
+
+    private void Resume() => InvalidateNetwork(CageTripReason.SystemResumed);
+    private void Network() => InvalidateNetwork(CageTripReason.NetworkChanged);
+
+    private void InvalidateNetwork(CageTripReason reason)
+    {
+        lock (sync)
+        {
+            if (disposed) return;
+            probe.NetworkChanged();
+            foreach (var lane in Select(null)) lane.Cage.Invalidate(reason);
+        }
     }
 
     private CagePolicy Policy(ClientChannelConfig? channel) => channel is { CageGuardEnabled: false }
@@ -43,7 +61,7 @@ public sealed class AppBridgePool : IAsyncDisposable
         var store = new RouteSnapshotStore();
         store.Exchange(current.SnapshotFor(channel) with { Generation = 1 });
         var bridge = new LoopbackProxyBridge(store, connector, channel?.AppKey ?? "global", channel?.DisplayName ?? "Shared Bridge");
-        var cage = new CageSentinel(bridge, probe, Policy(channel), events);
+        var cage = new CageSentinel(bridge, probe, Policy(channel));
         cage.Alert += item => Alert?.Invoke(item);
         return new(bridge, cage);
     }
@@ -221,6 +239,15 @@ public sealed class AppBridgePool : IAsyncDisposable
     private async Task<bool> CheckAsync(string? key, Func<CageSentinel, Task<bool>> check) =>
         (await Task.WhenAll(Select(key).Select(l => check(l.Cage)))).All(ok => ok);
 
+    public void CredentialChanged(string profileId)
+    {
+        lock (sync)
+        {
+            probe.CredentialChanged();
+            foreach (var lane in Select(null)) lane.Cage.CredentialChanged(profileId);
+        }
+    }
+
     public void ResetHealth(string id)
     {
         foreach (var lane in Select(null)) lane.Bridge.Health.Reset(id);
@@ -235,6 +262,11 @@ public sealed class AppBridgePool : IAsyncDisposable
             disposed = true;
             snapshot = [global, .. lanes.Values];
             lanes.Clear();
+        }
+        if (events != null)
+        {
+            events.SystemResumed -= Resume;
+            events.NetworkChanged -= Network;
         }
         await Task.WhenAll(snapshot.Select(l => l.DisposeAsync().AsTask()));
     }

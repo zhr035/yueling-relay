@@ -72,6 +72,7 @@ public sealed class ManagedProcessTracker
             {
                 CageTripReason.SystemResumed => ProtectionReason.SystemResumed,
                 CageTripReason.NetworkChanged => ProtectionReason.NetworkChanged,
+                CageTripReason.ProbeUnavailable => ProtectionReason.ProbeUnavailable,
                 _ => ProtectionReason.ExitNotVerified
             });
         if (!isolated || !launch.IsolatedLane)

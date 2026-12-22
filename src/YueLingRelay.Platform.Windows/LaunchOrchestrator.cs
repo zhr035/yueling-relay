@@ -83,6 +83,7 @@ public sealed class LaunchOrchestrator(IProxyBridge bridge, IProcessLauncher lau
         if (bridge.IsBreakerTripped || cage?.Status.State == CageState.Tripped) throw new ProxyException(ErrorCode.YL3020);
         var started = DateTimeOffset.UtcNow;
         var before = bridge.Status;
+        if (guarded && cage?.Status.State != CageState.Clear) throw new ProxyException(ErrorCode.YL3021);
         var result = await launcher.LaunchAsync(new(target, mode, endpoint, TimeSpan.FromSeconds(5),
             WorkingDirectory: workingDirectory, CliPath: cli ? app.Executable : null, ObserveStartup: !cli), ct);
         var launch = processes.Record(app.AppKey, result, mode, started, endpoint?.ToString(), before.TotalConnections,

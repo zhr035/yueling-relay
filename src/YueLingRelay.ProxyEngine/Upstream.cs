@@ -10,6 +10,7 @@ public sealed record Destination(string Host, int Port, byte[]? AbsoluteHeader =
 {
     internal Action<DiagnosticLayer>? Stage { get; init; }
     internal Action? BeginHttpWrite { get; init; }
+    internal AddressFamily? Family { get; init; }
 }
 
 public sealed class UpstreamConnection(TcpClient client) : IDisposable
@@ -88,13 +89,19 @@ internal static class Transport
     }
 
     public static async Task<UpstreamConnection> OpenAsync(string host, int port, IPEndPoint listener, CancellationToken ct,
-        Action<DiagnosticLayer>? stage = null)
+        Action<DiagnosticLayer>? stage = null, AddressFamily? family = null)
     {
-        var client = new TcpClient();
+        var client = family is { } requested ? new TcpClient(requested) : new TcpClient();
         try
         {
             stage?.Invoke(DiagnosticLayer.ProxyDns);
             var addresses = await ResolveAsync(host, port, listener, ct);
+            if (family != null)
+            {
+                addresses = [.. addresses.Select(ip => ip.IsIPv4MappedToIPv6 ? ip.MapToIPv4() : ip)
+                    .Where(ip => ip.AddressFamily == family)];
+                if (addresses.Length == 0) throw new ProxyException(ErrorCode.YL3023);
+            }
             stage?.Invoke(DiagnosticLayer.ProxyTcp);
             await client.ConnectAsync(addresses, port, ct);
             return new(client);
@@ -114,7 +121,7 @@ public sealed class DirectUpstreamConnector : IUpstreamConnector
     {
         if (route.Mode != RouteMode.Direct || route.AuthType != ProxyAuthType.None || target == null)
             throw new ProxyException(ErrorCode.YL3002);
-        return Transport.OpenAsync(target.Host, target.Port, listener, ct);
+        return Transport.OpenAsync(target.Host, target.Port, listener, ct, family: target.Family);
     }
 }
 

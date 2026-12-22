@@ -1,9 +1,10 @@
 using System.Net;
+using System.Net.Sockets;
 
 namespace YueLingRelay.Core;
 
 public enum CageState { Disabled, Armed, Verifying, Clear, Tripped }
-public enum CageTripReason { None, IpDrift, GeoViolation, DirectLeak, ProxyDropped, AuthFailed, ManualLock, SystemResumed, NetworkChanged }
+public enum CageTripReason { None, IpDrift, GeoViolation, DirectLeak, ProxyDropped, AuthFailed, ManualLock, SystemResumed, NetworkChanged, ProbeUnavailable }
 public enum AiVendor { Codex, Claude, Antigravity, Gemini, Cursor, Custom }
 
 public sealed record CagePolicy
@@ -16,7 +17,7 @@ public sealed record CagePolicy
     public bool RejectDirectLeak { get; init; } = true;
     public string[] AllowedCountries { get; init; } = [];
     public string[] BlockedCountries { get; init; } = ["CN", "HK", "MO", "RU", "KP", "IR", "BY"];
-    public int CheckIntervalSeconds { get; init; } = 30;
+    public int CheckIntervalSeconds { get; init; } = 120;
 
     public void Validate()
     {
@@ -37,6 +38,8 @@ public sealed record CageStatus(CageState State, CageTripReason TripReason, Egre
 public interface IEgressProbe
 {
     Task<EgressIdentity> ProbeAsync(RouteSnapshot route, bool direct, IPEndPoint? listener, CancellationToken ct);
+    Task<EgressIdentity> ProbeAsync(RouteSnapshot route, bool direct, IPEndPoint? listener,
+        AddressFamily? family, bool bypassCache, CancellationToken ct) => ProbeAsync(route, direct, listener, ct);
 }
 public interface ICageGuard
 {
@@ -55,7 +58,7 @@ public enum ProtectionReason
 {
     None, NotLaunchedByRelay, ExternalInstanceRunning, SingleInstanceReused, UnguardedLaunchMode,
     CageDisabled, ExitNotVerified, SystemResumed, NetworkChanged, BridgeStopped, CageTripped,
-    SharedBridge, AwaitingTraffic
+    SharedBridge, AwaitingTraffic, ProbeUnavailable
 }
 
 public sealed record AppChannelStatus(string AppKey, string DisplayName, AiVendor Vendor, bool Isolated,

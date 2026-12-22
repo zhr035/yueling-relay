@@ -31,6 +31,7 @@ export type ErrorCode =
   | 'YL3016'
   | 'YL3020'
   | 'YL3021'
+  | 'YL3023'
   | 'YL4002'
   | 'YL4102'
   | 'YL4104'
@@ -226,6 +227,7 @@ type Trip =
   | 'GeoViolation'
   | 'DirectLeak'
   | 'ProxyDropped'
+  | 'ProbeUnavailable'
   | 'AuthFailed'
   | 'ManualLock'
   | 'SystemResumed'
@@ -258,6 +260,7 @@ export type Reason =
   | 'UnguardedLaunchMode'
   | 'CageDisabled'
   | 'ExitNotVerified'
+  | 'ProbeUnavailable'
   | 'SystemResumed'
   | 'NetworkChanged'
   | 'BridgeStopped'
@@ -753,7 +756,7 @@ export const initial: Config = {
       rejectDirectLeak: true,
       allowedCountries: [],
       blockedCountries: ['CN', 'HK', 'MO', 'RU', 'KP', 'IR', 'BY'],
-      checkIntervalSeconds: 30,
+      checkIntervalSeconds: 120,
     },
     hasIpPurityApiKey: false,
     updatePreferences: {

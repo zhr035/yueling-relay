@@ -88,6 +88,22 @@ test('preview separates exit, isolated traffic and identity in both languages', 
     assert.doesNotMatch(matrix, /已观察到通道流量|Channel traffic observed/)
   }
 })
+test('unavailable exit sources pause new connections without promising tunnel safety', () => {
+  const call = createPreview(initial)
+  assert.equal(call('settings.get').settings.cagePolicy.checkIntervalSeconds, 120)
+  const cage = { ...call('cage.status'), state: 'Armed', tripReason: 'ProbeUnavailable' }
+  const channel = { ...call('channels.list')[0], cageState: cage.state, tripReason: cage.tripReason,
+    protection: 'Unverified', protectionReason: cage.tripReason, exitVerified: false }
+  for (const t of [zh, en]) {
+    const props = { t, config: call('settings.get'), status: call('bridge.status'), cage }
+    for (const html of [render(Matrix, { ...props, channels: [] }), render(Channels, { ...props, channels: [channel] })]) {
+      assert.match(html, /YL3023/)
+      assert.match(html, t(/未验证（出口信息源暂不可用）/, /Unverified \(exit information temporarily unavailable\)/))
+      assert.match(html, t(/新连接已暂停/, /New connections are paused/))
+      assert.match(html, t(/已建立隧道的安全性无法保证/, /safety of existing tunnels cannot be guaranteed/))
+    }
+  }
+})
 test('channel isolation, graceful switching, scoped close, reconnect, panic and reset', () => {
   const call = createPreview(initial)
   const [a, b] = call('channels.list')

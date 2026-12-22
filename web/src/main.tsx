@@ -252,6 +252,7 @@ export function Console({ startConfig = initial }: { startConfig?: typeof initia
       '出口未通过验证。请检查节点、IP 和允许的地区。',
       'Exit verification failed. Check the guard policy and route.',
     ),
+    YL3023: reason(t, 'ProbeUnavailable'),
     YL1001: t(
       '请检查输入与规则引用。更改代理地址或协议后，请重新输入或清除凭据。',
       'Check fields and rule references. Re-enter or clear credentials after changing the endpoint.',

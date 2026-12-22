@@ -40,6 +40,10 @@ export function reason(t: T, r: Reason) {
     UnguardedLaunchMode: t('本次启动未使用月玲的代理', 'Launch mode bypasses the managed bridge.'),
     CageDisabled: t('结界守卫未开启', 'Cage Guard is disabled.'),
     ExitNotVerified: t('出口尚未通过核验', 'Exit verification pending.'),
+    ProbeUnavailable: t(
+      'YL3023 · 未验证（出口信息源暂不可用）。新连接已暂停，已建立隧道的安全性无法保证。',
+      'YL3023 · Unverified (exit information temporarily unavailable). New connections are paused. The safety of existing tunnels cannot be guaranteed.',
+    ),
     SystemResumed: t('系统休眠唤醒，需重新核验出口', 'System resumed. Verify the exit again.'),
     NetworkChanged: t('网络变化，需重新核验出口', 'Network changed. Verify the exit again.'),
     BridgeStopped: t('本地代理已停止或地址已变化', 'Bridge stopped or listener changed.'),
@@ -197,6 +201,7 @@ export function Matrix(props: Live & PanelProps) {
       protection: globalLevel(cage, status),
       lastCheck: cage?.lastCheck,
       cageState: cage?.state,
+      tripReason: cage?.tripReason,
     },
     ...channels.filter((c) => c.isolated),
   ]
@@ -232,6 +237,10 @@ export function Matrix(props: Live & PanelProps) {
             </small>
           </div>
           {'protectionReason' in row && <small>{reason(t, row.protectionReason)}</small>}
+          {row.cageState === 'Armed' && row.tripReason === 'ProbeUnavailable' &&
+            (!('protectionReason' in row) || row.protectionReason !== 'ProbeUnavailable') && (
+              <small role="alert">{reason(t, 'ProbeUnavailable')}</small>
+            )}
           <LaneActions {...props} appKey={row.appKey} locked={row.cageState === 'Tripped'} />
         </div>
       ))}
@@ -334,6 +343,8 @@ function Lane({
         </span>
         <p>
           {reason(t, c.protectionReason)} {c.lastErrorCode}
+          {c.cageState === 'Armed' && c.tripReason === 'ProbeUnavailable' &&
+            c.protectionReason !== 'ProbeUnavailable' && reason(t, 'ProbeUnavailable')}
         </p>
       </div>
       <div className="actions">

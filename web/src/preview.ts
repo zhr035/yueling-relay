@@ -178,7 +178,7 @@ export function createPreview(initial: Config, fresh = false) {
       else if (!bridge.address || launch.lane !== key) reason = 'BridgeStopped'
       else if (g.state === 'Disabled') reason = 'CageDisabled'
       else if (g.state !== 'Clear')
-        reason = g.tripReason === 'NetworkChanged' || g.tripReason === 'SystemResumed'
+        reason = g.tripReason === 'NetworkChanged' || g.tripReason === 'SystemResumed' || g.tripReason === 'ProbeUnavailable'
           ? g.tripReason : 'ExitNotVerified'
       else if (!isolated) reason = 'SharedBridge'
       else reason = channelTrafficObserved ? 'None' : 'AwaitingTraffic'

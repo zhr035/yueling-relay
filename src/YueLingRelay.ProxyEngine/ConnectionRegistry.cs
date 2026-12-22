@@ -29,6 +29,7 @@ internal sealed class ConnectionRegistry(RouteSnapshotStore store, string appKey
     public void ResetBreaker() { lock (sync) breaker = null; }
 
     public void InvalidateApproval() { lock (sync) verified = null; }
+    internal event Action? RouteChanging;
 
     public void Guard(bool enabled, bool reject)
     {
@@ -211,6 +212,8 @@ internal sealed class ConnectionRegistry(RouteSnapshotStore store, string appKey
             // Guarded tunnels cannot outlive the set of monitored exits.
             if (guarded) mode = SwitchMode.ReconnectOld;
             generation = checked(store.Current.Generation + 1);
+            verified = null;
+            RouteChanging?.Invoke();
             store.Exchange(next with { Generation = generation });
             generationEstablished = 0;
             if (state is BindingState.Bound or BindingState.Degraded) SetState(BindingState.Listening, address: address);

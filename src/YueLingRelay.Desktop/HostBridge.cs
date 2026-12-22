@@ -222,6 +222,9 @@ public sealed partial class HostBridge(IProxyBridge bridge, IInstallationDiscove
                     {
                         bool locked = laneKey == null ? Pool.AnyTripped :
                             bridge.IsBreakerTripped || Pool.GetOrCreateLane(laneKey).Bridge.IsBreakerTripped;
+                        if (!locked && laneKey != null &&
+                            Pool.GetOrCreateLane(laneKey).Cage.Status.TripReason == CageTripReason.ProbeUnavailable)
+                            throw new ProxyException(ErrorCode.YL3023);
                         throw new ProxyException(locked ? ErrorCode.YL3020 : ErrorCode.YL3021);
                     }
                 }
@@ -244,8 +247,8 @@ public sealed partial class HostBridge(IProxyBridge bridge, IInstallationDiscove
                     Empty(p);
                     passed = request.Method == "cage.pinCurrent" ? await Cage.PinCurrentBaselineAsync(ct) : await Cage.VerifyNowAsync(ct);
                 }
-                if (!passed) throw new ProxyException(bridge.IsBreakerTripped
-                    ? ErrorCode.YL3020 : ErrorCode.YL3021);
+                if (!passed) throw new ProxyException(bridge.IsBreakerTripped ? ErrorCode.YL3020 :
+                    Cage.Status.TripReason == CageTripReason.ProbeUnavailable ? ErrorCode.YL3023 : ErrorCode.YL3021);
                 return Cage.Status;
             case "usage.scan":
                 Empty(p);
@@ -629,8 +632,12 @@ public sealed partial class HostBridge(IProxyBridge bridge, IInstallationDiscove
         settings.Validate();
         var previous = await secrets.GetAsync(id, ct);
         if (previous == value) return await Store.UpdateAsync(_ => settings, ct);
-        Task Set(ProxyCredential? credential, CancellationToken token) => credential == null
-            ? secrets.DeleteAsync(id, token) : secrets.SaveAsync(id, credential, token);
+        async Task Set(ProxyCredential? credential, CancellationToken token)
+        {
+            if (credential == null) await secrets.DeleteAsync(id, token);
+            else await secrets.SaveAsync(id, credential, token);
+            if (id != Profile.PurityCredentialId) pool?.CredentialChanged(id);
+        }
         await Set(value, ct);
         try { return await Store.UpdateAsync(_ => settings, ct); }
         catch

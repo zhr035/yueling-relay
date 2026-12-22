@@ -1,4 +1,4 @@
-import { Matrix, type Live } from './Channels'
+import { Matrix, reason, type Live } from './Channels'
 import { useState } from 'react'
 import { LockKeyhole, ShieldCheck, ShieldAlert, ScanLine } from 'lucide-react'
 import { rpc, type Cage, type Policy } from './rpc'
@@ -15,17 +15,25 @@ export function label(t: Text, code?: string) {
     IpDrift: '出口 IP 漂移',
     GeoViolation: '地区受限',
     DirectLeak: '裸连风险',
-    ProxyDropped: '出口探测失败',
+    ProxyDropped: '代理建链失败',
     AuthFailed: '代理认证失败',
     ManualLock: '手动锁定',
     SystemResumed: '系统休眠唤醒',
     NetworkChanged: '网络变动',
   }
   if (code === 'Clear') return t('出口已核验', 'Exit verified')
+  if (code === 'ProbeUnavailable')
+    return t('未验证（出口信息源暂不可用）', 'Unverified (exit information temporarily unavailable)')
   return code ? t(names[code] ?? code, code.replace(/([a-z])([A-Z])/g, '$1 $2')) : '—'
 }
 type Controls = { cage?: Cage; setCage: (s: Cage) => void; panic: () => void }
 export function LockBanner({ cage, setCage, t, run, reload }: PanelProps & Controls & Live) {
+  if (cage?.state === 'Armed' && cage.tripReason === 'ProbeUnavailable')
+    return (
+      <div role="alert" className="lockBanner sourceWarning">
+        {t('全局桥', 'Global bridge')} · {reason(t, 'ProbeUnavailable')}
+      </div>
+    )
   if (cage?.state !== 'Tripped') return null
   const event =
     cage.recentEvents.find(
@@ -94,7 +102,7 @@ export function Guard(props: PanelProps & Controls & Live) {
         <div className="row">
           <h2>
             <ShieldCheck />
-            {label(t, cage?.state)}
+            {label(t, cage?.state === 'Armed' && cage.tripReason === 'ProbeUnavailable' ? cage.tripReason : cage?.state)}
           </h2>
           <span className="tag">
             {last?.checkedAtUtc ? new Date(last.checkedAtUtc).toLocaleString() : t('未检测', 'Not checked')}
@@ -124,8 +132,8 @@ export function Guard(props: PanelProps & Controls & Live) {
             ? t('我只守护经过代理桥的连接。', 'I guard connections through this bridge only.')
             : t('范围仅限代理桥。', 'Scope limited to bridge traffic.')}
           {t(
-            ' 探测会访问第三方 IP 服务，防裸连会额外直连对照。两次检查之间 IP 仍可能变化。',
-            ' Checks contact external IP services. Leak checks also connect directly. Drift can occur between checks.',
+            ' 探测会访问第三方 IP 服务，防裸连会额外做同族直连对照。两次检查之间 IP 仍可能变化。出口通过核验不代表 AI 服务可用。',
+            ' Checks contact external IP services. Leak checks compare direct traffic in the same address family. Drift can occur between checks. A verified exit does not confirm AI service availability.',
           )}
         </p>
         <div className="actions">
