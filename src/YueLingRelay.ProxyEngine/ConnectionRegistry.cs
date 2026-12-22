@@ -139,6 +139,15 @@ internal sealed class ConnectionRegistry(RouteSnapshotStore store, string appKey
         }
     }
 
+    public void Overloaded()
+    {
+        lock (sync)
+        {
+            // Keep listener failures and verification state intact. Ready clears transient errors.
+            if (state is not (BindingState.Failed or BindingState.Unbound)) error = ErrorCode.YL3022;
+        }
+    }
+
     public void Ready(Entry item)
     {
         lock (sync)

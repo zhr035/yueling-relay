@@ -55,7 +55,7 @@ import { Sky } from './Sky'
 import { Guard, LockBanner } from './Guard'
 import { Summary, UsagePage } from './Usage'
 import type { Cage, Usage } from './rpc'
-import { Channels, ProtectionBadge, Totals, globalLevel, reason } from './Channels'
+import { Channels, ProtectionBadge, Totals, capacityError, globalLevel, reason } from './Channels'
 import type { Channel, Scope } from './rpc'
 import { Onboarding } from './Onboarding'
 import { Navigation, labels, launchModes } from './Navigation'
@@ -252,6 +252,7 @@ export function Console({ startConfig = initial }: { startConfig?: typeof initia
       '出口未通过验证。请检查节点、IP 和允许的地区。',
       'Exit verification failed. Check the guard policy and route.',
     ),
+    YL3022: capacityError(t),
     YL3023: reason(t, 'ProbeUnavailable'),
     YL1001: t(
       '请检查输入与规则引用。更改代理地址或协议后，请重新输入或清除凭据。',
@@ -611,7 +612,7 @@ export function Console({ startConfig = initial }: { startConfig?: typeof initia
         </div>
         <div className="stack compact exit">
           <div className="row">
-            <strong className={online ? 'good' : ''}>
+            <strong className={status?.lastErrorCode === 'YL3022' ? 'warn' : online ? 'good' : ''}>
               {binding ?? unknown} {status?.lastErrorCode}
             </strong>
             <button
@@ -626,6 +627,7 @@ export function Console({ startConfig = initial }: { startConfig?: typeof initia
               <ArrowRight />
             </button>
           </div>
+          {status?.lastErrorCode === 'YL3022' && <small role="status">{errors.YL3022}</small>}
           <div className="actions">
             {recent ? (
               <>

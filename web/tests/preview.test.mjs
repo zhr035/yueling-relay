@@ -88,6 +88,17 @@ test('preview separates exit, isolated traffic and identity in both languages', 
     assert.doesNotMatch(matrix, /已观察到通道流量|Channel traffic observed/)
   }
 })
+test('channel capacity refusal shows YL3022 and the reason in both languages', () => {
+  const call = createPreview(initial)
+  const channel = { ...call('channels.list')[0], lastErrorCode: 'YL3022' }
+  for (const t of [zh, en]) {
+    const html = render(Channels, {
+      t, channels: [channel], config: call('settings.get'), status: call('bridge.status'), cage: call('cage.status'),
+    })
+    assert.match(html, /YL3022/)
+    assert.match(html, t(/连接数已达上限，已拒绝新连接/, /Bridge capacity limit reached\. New connection rejected/))
+  }
+})
 test('unavailable exit sources pause new connections without promising tunnel safety', () => {
   const call = createPreview(initial)
   assert.equal(call('settings.get').settings.cagePolicy.checkIntervalSeconds, 120)

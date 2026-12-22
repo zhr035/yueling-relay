@@ -19,6 +19,7 @@ public sealed class AppBridgePool : IAsyncDisposable
     private readonly SharedEgressProbe probe;
     private readonly ISystemEventSource? events;
     private readonly Lane global;
+    private readonly ProcessConnectionBudget budget;
     private RelaySettings current = RelaySettings.Default;
     private bool disposed;
     private long panicRevision;
@@ -28,7 +29,12 @@ public sealed class AppBridgePool : IAsyncDisposable
     public event Action<CageEvent>? Alert;
 
     public AppBridgePool(IUpstreamConnector? connector = null, IEgressProbe? probe = null, ISystemEventSource? events = null)
+        : this(new ConnectionLimits(), connector, probe, events) { }
+
+    internal AppBridgePool(ConnectionLimits limits, IUpstreamConnector? connector = null,
+        IEgressProbe? probe = null, ISystemEventSource? events = null)
     {
+        budget = new(limits);
         this.connector = connector ?? new CompositeUpstreamConnector();
         this.probe = SharedEgressProbe.For(probe ?? new HttpEgressProbe(this.connector));
         this.events = events;
@@ -60,7 +66,10 @@ public sealed class AppBridgePool : IAsyncDisposable
     {
         var store = new RouteSnapshotStore();
         store.Exchange(current.SnapshotFor(channel) with { Generation = 1 });
-        var bridge = new LoopbackProxyBridge(store, connector, channel?.AppKey ?? "global", channel?.DisplayName ?? "Shared Bridge");
+        var bridge = new LoopbackProxyBridge(store, connector, channel?.AppKey ?? "global", channel?.DisplayName ?? "Shared Bridge")
+        {
+            Capacity = new(budget)
+        };
         var cage = new CageSentinel(bridge, probe, Policy(channel));
         cage.Alert += item => Alert?.Invoke(item);
         return new(bridge, cage);

@@ -28,6 +28,7 @@ public enum ErrorCode
     YL3016 = 3016, // Rejected by rule
     YL3020 = 3020, // Cage locked
     YL3021 = 3021, // Launch verification failed
+    YL3022 = 3022, // Bridge capacity overloaded
     YL3023 = 3023, // Exit identity or same-family comparison unavailable
     YL4002 = 4002, // Hotkey unavailable
     YL4102 = 4102, // Unsafe file path

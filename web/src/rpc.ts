@@ -31,6 +31,7 @@ export type ErrorCode =
   | 'YL3016'
   | 'YL3020'
   | 'YL3021'
+  | 'YL3022'
   | 'YL3023'
   | 'YL4002'
   | 'YL4102'

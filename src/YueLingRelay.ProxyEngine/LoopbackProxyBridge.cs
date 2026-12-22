@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
@@ -13,6 +14,15 @@ public sealed class LoopbackProxyBridge(RouteSnapshotStore? routes = null, IUpst
     public ProfileHealthTracker Health { get; internal init; } = new();
     private readonly IUpstreamConnector upstream = connector ?? new CompositeUpstreamConnector();
     private readonly SemaphoreSlim gate = new(1, 1);
+    private readonly ConcurrentDictionary<long, Task> pending = new();
+    private int rejecting;
+    internal int PendingCount => pending.Count;
+    internal ProcessConnectionBudget.Lane Capacity { get; init; } = new(new ProcessConnectionBudget(new()));
+    internal TimeProvider Clock { get; init; } = TimeProvider.System;
+    private static readonly TimeSpan DefaultHalfCloseIdleTimeout = TimeSpan.FromMinutes(5);
+    internal TimeSpan HalfCloseIdleTimeout { get; init; } = DefaultHalfCloseIdleTimeout;
+    internal readonly record struct RelayStreams(Stream Client, Stream Remote, Action FinishUpstream, Action FinishDownstream);
+    internal RelayStreams? RelayOverride { get; init; }
     private CancellationTokenSource? lifetime;
     private Task? serving;
     private long total;
@@ -111,7 +121,6 @@ public sealed class LoopbackProxyBridge(RouteSnapshotStore? routes = null, IUpst
 
     private async Task ServeAsync(TcpListener listener, IPEndPoint local, CancellationToken token)
     {
-        var pending = new List<Task>();
         const int threshold = 5, initialDelay = 10;
         int failures = 0, delay = initialDelay;
         string? fatalError = null;
@@ -119,12 +128,6 @@ public sealed class LoopbackProxyBridge(RouteSnapshotStore? routes = null, IUpst
         {
             while (!token.IsCancellationRequested)
             {
-                pending.RemoveAll(task => task.IsCompleted);
-                if (pending.Count >= 256)
-                {
-                    await Task.WhenAny(pending);
-                    continue;
-                }
                 TcpClient client;
                 try { client = await AcceptAsync(listener, token); }
                 catch (SocketException ex) when (!token.IsCancellationRequested)
@@ -140,8 +143,18 @@ public sealed class LoopbackProxyBridge(RouteSnapshotStore? routes = null, IUpst
                 failures = 0;
                 delay = initialDelay;
                 // Count every accept for single-instance detection. Only Ready records established traffic.
-                Interlocked.Increment(ref total);
-                pending.Add(ObserveAsync(HandleAsync(client, local, token), "Connection", token));
+                long id = Interlocked.Increment(ref total);
+                var lease = Capacity.TryBegin();
+                if (lease == null)
+                {
+                    registry.Overloaded();
+                    // Send before waiting. Bound the number of concurrent short drains under flood.
+                    int count = Interlocked.Increment(ref rejecting);
+                    var refusal = ObserveAsync(RejectAsync(client, token), "Overload response", token);
+                    if (count >= 16) await refusal;
+                    else Track(id, refusal);
+                }
+                else Track(id, ObserveAsync(HandleAsync(client, local, lease, token), "Connection", token));
             }
         }
         catch (Exception ex) when (token.IsCancellationRequested &&
@@ -159,23 +172,41 @@ public sealed class LoopbackProxyBridge(RouteSnapshotStore? routes = null, IUpst
                 registry.SetState(BindingState.Failed, ErrorCode.YL3001);
                 Trace.TraceError("Listener: {0}", fatalError);
             }
-            await Task.WhenAll(pending);
+            await Task.WhenAll(pending.Values);
+            pending.Clear();
         }
     }
 
-    private async Task HandleAsync(TcpClient client, IPEndPoint local, CancellationToken token)
+    private void Track(long id, Task observed)
     {
-        bool locked = IsBreakerTripped;
+        pending[id] = observed;
+        _ = observed.ContinueWith(completed => pending.TryRemove(id, out _),
+            CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+    }
+
+    private async Task RejectAsync(TcpClient client, CancellationToken token)
+    {
+        try
+        {
+            using var owned = client;
+            await RespondAsync(client, ErrorCode.YL3022, true, token);
+        }
+        finally { Interlocked.Decrement(ref rejecting); }
+    }
+
+    private async Task HandleAsync(TcpClient client, IPEndPoint local, ProcessConnectionBudget.Lane.Lease lease,
+        CancellationToken token)
+    {
         using var owned = client;
-        using var setup = CancellationTokenSource.CreateLinkedTokenSource(token);
-        setup.CancelAfter(TimeSpan.FromSeconds(15));
         bool started = false;
         bool pendingBody = false;
         ConnectionRegistry.Entry? entry = null;
         ErrorCode? failure = null;
         try
         {
-            if (locked) throw new ProxyException(ErrorCode.YL3020);
+            if (IsBreakerTripped) throw new ProxyException(ErrorCode.YL3020);
+            using var setup = CancellationTokenSource.CreateLinkedTokenSource(token);
+            setup.CancelAfter(TimeSpan.FromSeconds(15));
             var stream = client.GetStream();
             var request = await ProxyRequest.ReadAsync(stream, setup.Token);
             pendingBody = request.Length > request.Prefix.Length;
@@ -190,6 +221,7 @@ public sealed class LoopbackProxyBridge(RouteSnapshotStore? routes = null, IUpst
             var remote = target.Stream;
             if (!httpProxy)
             {
+                lease.Promote();
                 registry.Ready(entry);
                 started = true;
                 if (request.OriginHeader == null)
@@ -231,6 +263,7 @@ public sealed class LoopbackProxyBridge(RouteSnapshotStore? routes = null, IUpst
                     throw;
                 }
                 Health.Report(entry.Selected.ProfileId, null);
+                lease.Promote();
                 started = true;
                 // A gateway error must still reach the HTTP client, but cannot attest to a working tunnel.
                 if (response.Status is >= 200 and < 500) registry.Ready(entry);
@@ -240,8 +273,10 @@ public sealed class LoopbackProxyBridge(RouteSnapshotStore? routes = null, IUpst
             }
 
             pendingBody = false; // The upload pump now owns any remaining body.
-            await ForwardAsync(stream, remote, request, target.Shutdown,
-                () => client.Client.Shutdown(SocketShutdown.Send), entry.Stop.Token, entry, httpProxy ? ReadResponse : null);
+            var relay = RelayOverride ?? new RelayStreams(stream, remote, target.Shutdown,
+                () => client.Client.Shutdown(SocketShutdown.Send));
+            await ForwardAsync(relay.Client, relay.Remote, request, relay.FinishUpstream, relay.FinishDownstream,
+                entry.Stop.Token, entry, httpProxy ? ReadResponse : null, Clock, HalfCloseIdleTimeout);
         }
         catch (Exception ex)
         {
@@ -253,56 +288,67 @@ public sealed class LoopbackProxyBridge(RouteSnapshotStore? routes = null, IUpst
                 OperationCanceledException when entry == null => ErrorCode.YL3004,
                 _ => started ? ErrorCode.YL3001 : ErrorCode.YL3012
             };
-            string status = failure switch
-            {
-                ErrorCode.YL1001 or ErrorCode.YL3015 => "400 Bad Request",
-                ErrorCode.YL3020 => "503 Service Unavailable\r\nX-YueLing-Error: YL3020",
-                ErrorCode.YL3016 => "403 Forbidden",
-                ErrorCode.YL3004 => "408 Request Timeout",
-                _ => "502 Bad Gateway"
-            };
+            if (failure == ErrorCode.YL3022) registry.Overloaded();
             Trace.TraceWarning("Bridge: {0}", failure);
-            if (!started)
-            {
-                using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
-                deadline.CancelAfter(TimeSpan.FromSeconds(2));
-                try
-                {
-                    var responseStream = client.GetStream();
-                    await responseStream.WriteAsync(Encoding.ASCII.GetBytes(
-                        $"HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"), deadline.Token);
-                    if (failure == ErrorCode.YL3020 || pendingBody)
-                    {
-                        // An early rejection can leave unread upload bytes. Avoid a Windows RST masking the error.
-                        client.Client.Shutdown(SocketShutdown.Send);
-                        deadline.CancelAfter(300);
-                        try { await responseStream.CopyToAsync(Stream.Null, 4096, deadline.Token); }
-                        catch (OperationCanceledException) when (deadline.IsCancellationRequested) { /* bounded drain */ }
-                    }
-                }
-                catch (Exception writeError) { Trace.TraceWarning("Error response: {0}", writeError.GetType().Name); }
-            }
         }
         finally
         {
+            // CloseAsync waits on Finish. Make the slot available before signaling it.
+            lease.Dispose();
             if (entry != null)
             {
                 registry.Finish(entry, failure);
                 entry.Dispose();
             }
         }
+        if (!started && failure.HasValue)
+            await RespondAsync(client, failure.Value, pendingBody, token);
+    }
+
+    private static async Task RespondAsync(TcpClient client, ErrorCode failure, bool pendingBody, CancellationToken token)
+    {
+        string status = failure switch
+        {
+            ErrorCode.YL1001 or ErrorCode.YL3015 => "400 Bad Request",
+            ErrorCode.YL3020 or ErrorCode.YL3022 => $"503 Service Unavailable\r\nX-YueLing-Error: {failure}",
+            ErrorCode.YL3016 => "403 Forbidden",
+            ErrorCode.YL3004 => "408 Request Timeout",
+            _ => "502 Bad Gateway"
+        };
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        deadline.CancelAfter(failure == ErrorCode.YL3022 ? 250 : 2000);
+        try
+        {
+            var stream = client.GetStream();
+            await stream.WriteAsync(Encoding.ASCII.GetBytes(
+                $"HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"), deadline.Token);
+            if (failure is ErrorCode.YL3020 or ErrorCode.YL3022 || pendingBody)
+            {
+                // Unread upload bytes can cause a Windows RST that masks the response.
+                client.Client.Shutdown(SocketShutdown.Send);
+                deadline.CancelAfter(failure == ErrorCode.YL3022 ? 50 : 300);
+                try { await stream.CopyToAsync(Stream.Null, 4096, deadline.Token); }
+                catch (OperationCanceledException) when (deadline.IsCancellationRequested) { /* bounded drain */ }
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { /* shutdown */ }
+        catch (Exception ex) { Trace.TraceWarning("Error response: {0}", ex.GetType().Name); }
     }
 
     internal static async Task ForwardAsync(Stream client, Stream remote, ProxyRequest request,
         Action finishUpstream, Action finishDownstream, CancellationToken token,
-        ConnectionRegistry.Entry? entry = null, Func<CancellationToken, Task>? response = null)
+        ConnectionRegistry.Entry? entry = null, Func<CancellationToken, Task>? response = null,
+        TimeProvider? timeProvider = null, TimeSpan? halfCloseIdleTimeout = null)
     {
         using var relay = CancellationTokenSource.CreateLinkedTokenSource(token);
-        var send = PumpAsync(client, remote, finishUpstream, request, relay.Token, entry);
+        await using var idle = request.OriginHeader == null
+            ? new HalfCloseIdle(relay, timeProvider ?? TimeProvider.System, halfCloseIdleTimeout ?? DefaultHalfCloseIdleTimeout)
+            : null;
+        var send = PumpAsync(client, remote, finishUpstream, request, relay.Token, entry, idle);
         async Task ReceiveAsync()
         {
             if (response != null) await response(relay.Token);
-            await PumpAsync(remote, client, finishDownstream, null, relay.Token, entry);
+            await PumpAsync(remote, client, finishDownstream, null, relay.Token, entry, idle);
         }
         var receive = ReceiveAsync();
         var first = await Task.WhenAny(send, receive);
@@ -311,11 +357,78 @@ public sealed class LoopbackProxyBridge(RouteSnapshotStore? routes = null, IUpst
             await relay.CancelAsync();
         try { await Task.WhenAll(send, receive); }
         catch (OperationCanceledException) when (first.IsCompletedSuccessfully && !token.IsCancellationRequested &&
-            !send.IsFaulted && !receive.IsFaulted) { /* HTTP server completed before the upload. */ }
+            !send.IsFaulted && !receive.IsFaulted) { /* HTTP early completion or half-close idle expiry. */ }
+    }
+
+    private sealed class HalfCloseIdle(CancellationTokenSource relay, TimeProvider clock, TimeSpan timeout)
+        : IAsyncDisposable
+    {
+        private readonly Lock sync = new();
+        private ITimer? timer;
+        private long lastRead;
+
+        public void Start()
+        {
+            lock (sync)
+            {
+                if (timer != null) return;
+                lastRead = clock.GetTimestamp();
+                timer = clock.CreateTimer(Check, null, timeout, Timeout.InfiniteTimeSpan);
+            }
+        }
+
+        public void Read()
+        {
+            if (Volatile.Read(ref timer) == null) return;
+            lock (sync) lastRead = clock.GetTimestamp();
+        }
+
+        private void Check(object? state)
+        {
+            lock (sync)
+            {
+                // Re-evaluate on expiry instead of rescheduling the timer on every packet.
+                var remaining = timeout - clock.GetElapsedTime(lastRead);
+                if (remaining > TimeSpan.Zero)
+                {
+                    timer!.Change(remaining, Timeout.InfiniteTimeSpan);
+                    return;
+                }
+            }
+            try { relay.Cancel(); }
+            catch (AggregateException ex) { Trace.TraceError("Half-close cancellation: {0}", ex.GetBaseException().GetType().Name); }
+        }
+
+        public ValueTask DisposeAsync() => timer?.DisposeAsync() ?? default;
+    }
+
+    // CopyToAsync delivers each read to this sink. Refresh before the write (which can stall),
+    // and count bytes only after it succeeds. The caller still owns both streams.
+    private sealed class RelaySink(Stream output, HalfCloseIdle? idle, ConnectionRegistry.Entry? entry, bool sending) : Stream
+    {
+        public override async ValueTask WriteAsync(ReadOnlyMemory<byte> data, CancellationToken token = default)
+        {
+            if (!data.IsEmpty) idle?.Read();
+            await output.WriteAsync(data, token);
+            entry?.Count(data.Length, sending);
+        }
+
+        public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken token) =>
+            WriteAsync(buffer.AsMemory(offset, count), token).AsTask();
+        public override bool CanRead => false;
+        public override bool CanSeek => false;
+        public override bool CanWrite => true;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() => output.Flush();
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 
     private static async Task PumpAsync(Stream input, Stream output, Action finish,
-        ProxyRequest? request, CancellationToken token, ConnectionRegistry.Entry? entry)
+        ProxyRequest? request, CancellationToken token, ConnectionRegistry.Entry? entry, HalfCloseIdle? idle)
     {
         if (request?.OriginHeader != null)
         {
@@ -336,21 +449,10 @@ public sealed class LoopbackProxyBridge(RouteSnapshotStore? routes = null, IUpst
             // HTTP has an explicit length. Keep the transport open for the response.
             return;
         }
-        else
-        {
-            if (request != null && !request.Prefix.IsEmpty) await output.WriteAsync(request.Prefix, token);
-            if (request != null) entry?.Count(request.Prefix.Length, true);
-            if (entry == null) await input.CopyToAsync(output, token);
-            else
-            {
-                var buffer = new byte[16384];
-                while (await input.ReadAsync(buffer, token) is int n && n > 0)
-                {
-                    await output.WriteAsync(buffer.AsMemory(0, n), token);
-                    entry.Count(n, request != null);
-                }
-            }
-        }
+        using var sink = new RelaySink(output, idle, entry, request != null);
+        if (request != null && !request.Prefix.IsEmpty) await sink.WriteAsync(request.Prefix, token);
+        await input.CopyToAsync(sink, 16384, token);
         finish();
+        idle?.Start();
     }
 }

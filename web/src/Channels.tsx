@@ -14,6 +14,12 @@ import {
 import type { PanelProps } from './Rules'
 type T = PanelProps['t']
 export type Live = { channels: Channel[]; reload: () => Promise<void>; cage?: Cage; status?: Status }
+export function capacityError(t: T) {
+  return t(
+    '连接数已达上限，已拒绝新连接。请稍后重试。',
+    'Bridge capacity limit reached. New connection rejected. Try again shortly.',
+  )
+}
 export function reason(t: T, r: Reason) {
   const reasons: Record<Reason, string> = {
     None: t(
@@ -343,6 +349,7 @@ function Lane({
         </span>
         <p>
           {reason(t, c.protectionReason)} {c.lastErrorCode}
+          {c.lastErrorCode === 'YL3022' && <span className="warn"> · {capacityError(t)}</span>}
           {c.cageState === 'Armed' && c.tripReason === 'ProbeUnavailable' &&
             c.protectionReason !== 'ProbeUnavailable' && reason(t, 'ProbeUnavailable')}
         </p>
