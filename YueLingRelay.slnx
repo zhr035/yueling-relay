@@ -1,0 +1,17 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/YueLingRelay.Core/YueLingRelay.Core.csproj" />
+    <Project Path="src/YueLingRelay.ProxyEngine/YueLingRelay.ProxyEngine.csproj" />
+    <Project Path="src/YueLingRelay.Platform.Windows/YueLingRelay.Platform.Windows.csproj" />
+    <Project Path="src/YueLingRelay.Desktop/YueLingRelay.Desktop.csproj" />
+  </Folder>
+  <Folder Name="/tools/">
+    <Project Path="tools/YueLingRelay.EnvProbe/YueLingRelay.EnvProbe.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/YueLingRelay.Core.Tests/YueLingRelay.Core.Tests.csproj" />
+    <Project Path="tests/YueLingRelay.ProxyEngine.Tests/YueLingRelay.ProxyEngine.Tests.csproj" />
+    <Project Path="tests/YueLingRelay.Platform.Tests/YueLingRelay.Platform.Tests.csproj" />
+    <Project Path="tests/YueLingRelay.Architecture.Tests/YueLingRelay.Architecture.Tests.csproj" />
+  </Folder>
+</Solution>

@@ -1,0 +1,126 @@
+@import "tailwindcss";
+
+:root {
+  font: 14px/1.5 "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+  color: #e5f1fd;
+  background: #070e19;
+  --muted: #97adc4;
+  --ice: #70f1e7;
+  --line: #243449;
+}
+body {
+  min-height: 100vh;
+  background: radial-gradient(ellipse at 21% 0%, #10304480, transparent 55%),
+    radial-gradient(ellipse at 95% 72%, #27214354, transparent 45%),
+    linear-gradient(120deg,#080f1c,#080e19);
+}
+main { max-width: 1260px; margin: auto; padding: 24px 3.6vw 16px }
+header { margin-bottom: 24px }
+h1 { font-size: 22px; font-weight: 700; letter-spacing: .13em; line-height: 1.25 }
+small, footer { font: 10px/1.5 Consolas, monospace; color: var(--muted); letter-spacing: .14em }
+small { color: #88cacd; letter-spacing: .22em }
+.logo, .appIcon { display: grid; place-items: center; background: #123441; color: var(--ice); border: 1px solid #24505d }
+.logo { width: 46px; height: 46px; border-radius: 15px; box-shadow: inset 0 0 17px #3cdac117 }
+button, .tag, .notice, label, .actions span, .foot, .row, .heading, .heading span, .summary, .writes, strong {
+  display: flex; align-items: center; gap: 8px;
+}
+button { cursor: pointer; justify-content: center; transition: .18s; font-size: 13px; font-weight: 500; color: #b3c7dc }
+button:hover { color: var(--ice); filter: brightness(1.14) }
+button:focus-visible { outline: 2px solid var(--ice); outline-offset: 3px }
+button:disabled { opacity: .6; cursor: wait }
+button svg, label svg, .foot svg, .writes svg, .actions span svg, .notice svg { width: 15px; height: 15px; flex-shrink: 0 }
+.switch { background: #070f1d; padding: 4px; border: 1px solid var(--line); border-radius: 12px }
+.switch button { padding: 7px 13px; border-radius: 8px }
+.switch [aria-pressed=true] { color: var(--ice); background: #143340; box-shadow: inset 0 0 0 1px #23535b }
+.host, .hint, .actions span, .foot, label, dt, table, .summary p { color: var(--muted); font-size: 13px }
+i { display: inline-block; width: 7px; height: 7px; background: #95a7bf; border-radius: 50% }
+.live, .ok i { background: #68f4ce; box-shadow: 0 0 10px #5affd9 }
+.notice { margin-bottom: 14px; padding: 9px 16px; background: #30271d; color: #ffdc9b; border-radius: 10px }
+section { border: 1px solid var(--line); background: #101a2aeb; border-radius: 19px; overflow: hidden; box-shadow: 0 12px 28px #02081233 }
+.hero {
+  position: relative; display: flex; align-items: center; gap: 28px; padding: 24px 36px 24px 24px; margin-bottom: 20px;
+  background: radial-gradient(circle at 10% 70%,#1461735c, transparent 27%),linear-gradient(115deg,#102c3d,#101e32 58%,#182641);
+  border-color: #28505e;
+}
+.scales {
+  position: absolute; inset: 0; opacity: .48; pointer-events: none;
+  background: radial-gradient(ellipse at top, transparent 66%, #8defff43 68%, transparent 71%) 0 0 / 52px 30px,
+    radial-gradient(ellipse at top, transparent 66%, #8defff43 68%, transparent 71%) 26px 15px / 52px 30px;
+  mask-image: linear-gradient(105deg,#000,transparent 29%,transparent 62%,#000);
+}
+.badge { width: 158px; filter: drop-shadow(0 0 14px #81f9ff2b) }
+h2 { font-size: 24px; font-weight: 650; letter-spacing: .06em }
+.tag { color: #b8c8db; font-size: 12px; padding: 3px 9px; background: #213148; border-radius: 7px; width: fit-content; gap: 6px; white-space: nowrap }
+.tag svg { width: 13px; height: 13px }
+.ok { color: #69eed3; background: #123639 }
+.hint { margin: 5px 0 22px; color: #b5cce1; font-size: 14px }
+.metrics { row-gap: 10px }
+.metrics>div { padding-right: clamp(16px,2.6vw,42px); margin-right: clamp(16px,2.6vw,42px); border-right: 1px solid #31435a }
+.metrics>div:last-child { border: 0; margin-right: 0; padding-right: 0 }
+.metrics>div:first-child { min-width: 198px }
+strong { margin-top: 3px; font: 600 21px/1.4 Consolas, "Microsoft YaHei UI", monospace }
+.metrics>div:first-child strong { font-size: 17px; color: #c8f6f7; line-height: 29px }
+.actions span { justify-content: center; margin-top: 12px; font-size: 12px }
+.primary { padding: 13px 24px; border-radius: 11px; font-size: 15px; font-weight: 650; background: linear-gradient(115deg,#7ff6db,#64dbe8); color: #062630; box-shadow: 0 5px 30px #38e4dd20; white-space: nowrap }
+.primary:hover { color: #062630; transform: translateY(-1px) }
+.primary svg { width: 18px; height: 18px }
+.stop, .stop:hover { background: #432836; color: #ffbbc2; box-shadow: inset 0 0 0 1px #834659 }
+.panels { grid-template-columns: 1.24fr 1fr; gap: 20px }
+.panels section { display: flex; flex-direction: column; min-width: 0 }
+.heading { justify-content: space-between; padding: 16px 22px; border-bottom: 1px solid var(--line); font-size: 17px; font-weight: 600 }
+.heading span { gap: 10px }
+.heading span svg { width: 20px; color: var(--ice) }
+.heading button { border: 1px solid #32475d; background: #172538; border-radius: 8px; padding: 6px 11px }
+.body { padding: 20px 22px; flex: 1 }
+.appIcon { width: 34px; height: 34px; border-radius: 10px; margin-right: 3px }
+.appIcon svg { width: 19px }
+.violet { background: #29294a; border-color: #423c68; color: #c6b6ff }
+b { font-size: 16px; font-weight: 600 }
+code, dd, td:first-child { font: 13px/1.55 Consolas, monospace; color: #ccdbed }
+dd { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; overflow-wrap: anywhere; min-width: 0 }
+dd code { padding: 2px 7px; background: #1a2a40; border-radius: 5px }
+article+article { border-top: 1px solid var(--line); margin-top: 17px; padding-top: 17px }
+dl { margin-top: 12px; display: grid; grid-template-columns: 88px auto; row-gap: 10px; align-items: center }
+.foot { border-top: 1px solid var(--line); padding: 13px 22px; font-size: 12px; background: #0b142340 }
+.summary { color: var(--ice); gap: 14px; border-radius: 12px; border: 1px solid #214750; background: linear-gradient(115deg,#13373e,#102430); padding: 12px 16px }
+.summary p { font-size: 12px; margin-top: 2px; color: #aec7d5 }
+.changed { color: #ffcb76 }
+table { width: 100%; margin: 10px 0; text-align: left; font-size: 12px }
+th { font-weight: 400 }
+th,td { padding: 7px 2px }
+th:not(:first-child),td:not(:first-child) { text-align: right }
+tr { border-bottom: 1px solid #223146 }
+.writes { color: #9aece2; font-size: 13px; padding-top: 3px }
+.writes span { color: var(--muted); cursor: help }
+footer { padding: 16px 2px 0; letter-spacing: .08em; font-size: 11px }
+@media(min-width:1001px) and (max-height:820px){
+  main { padding-top: 18px; padding-bottom: 8px }
+  header { margin-bottom: 18px }
+  .hero { padding-block: 18px; margin-bottom: 16px }
+  .badge { width: 148px }
+  footer { padding-top: 10px }
+}
+@media(max-width:1000px){
+  .badge { width: 116px }
+  .hero { padding: 18px; gap: 15px }
+  .metrics>div { margin-right: 14px; padding-right: 14px }
+  .body,.heading,.foot { padding-inline: 16px }
+  .panels { grid-template-columns: 1.15fr 1fr }
+  dl { grid-template-columns: 70px auto }
+}
+@media(max-width:860px){
+  .panels { grid-template-columns: 1fr }
+  .badge { width: 90px }
+  .primary { padding: 12px 16px }
+  .metrics>div:first-child { min-width: 0 }
+}
+@media(max-width:720px){
+  .hero { flex-wrap: wrap }
+  .badge { position: absolute; right: 14px; top: 9px; width: 64px }
+  .hint { max-width: 74% }
+  .actions { display: flex; align-items: center; gap: 16px }
+  .actions span { margin: 0 }
+  .host { width: 100% }
+  .row { flex-wrap: wrap }
+  footer { flex-wrap: wrap }
+}

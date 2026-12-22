@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240" fill="none">
+<title>月玲 · 月下守护</title>
+<defs>
+  <linearGradient id="hair" x2=".22" y2="1"><stop stop-color="#fff"/><stop offset=".42" stop-color="#dbeafa"/><stop offset=".74" stop-color="#9aabdf"/><stop offset="1" stop-color="#544d97"/></linearGradient>
+  <linearGradient id="horn" x2=".5" y2="1"><stop stop-color="#bfffff"/><stop offset=".5" stop-color="#4cf4e2"/><stop offset="1" stop-color="#2462a7"/></linearGradient>
+  <linearGradient id="eye" x2="0" y2="1"><stop stop-color="#19143e"/><stop offset=".46" stop-color="#177597"/><stop offset="1" stop-color="#69ffe0"/></linearGradient>
+  <radialGradient id="sky"><stop stop-color="#287e92"/><stop offset="1" stop-color="#102439"/></radialGradient>
+  <path id="star" d="M0-10Q1-1 7 0Q1 1 0 10Q-1 1-7 0Q-1-1 0-10" fill="#cffffd"/>
+  <g id="side" stroke="#263554" stroke-linejoin="round" stroke-width="2">
+    <path d="M70 113Q39 120 36 185Q12 174 22 150Q-2 187 43 208Q61 217 80 189L88 142" fill="url(#hair)"/>
+    <path d="M49 172Q39 202 19 179M66 142Q42 179 60 192" stroke="#cef8ff" fill="none"/>
+    <path d="M60 119L24 99Q27 129 56 137" fill="#fff2eb"/>
+    <path d="M54 124L32 109Q41 123 54 128" fill="#ffa8af" stroke="none"/>
+    <path d="M42 127L42 148" stroke="#fad691"/>
+    <path d="M42 141L48 151L42 161L36 151Z" fill="url(#horn)"/>
+    <path d="M71 73Q39 57 48 13Q53 30 66 39L70 23Q79 48 93 55" fill="url(#horn)"/>
+    <path d="M53 32Q59 53 78 61M71 38L75 49" stroke="#e2ffff"/>
+    <path d="M54 46L65 41M60 58L71 51" stroke="#4164a3"/>
+  </g>
+  <g id="face">
+    <path d="M67 116Q78 101 101 114" stroke="#403154" stroke-width="5" stroke-linecap="round"/>
+    <ellipse cx="86" cy="124" rx="13" ry="17" fill="url(#eye)" stroke="#33254e" stroke-width="2"/>
+    <ellipse cx="86" cy="121" rx="4" ry="10" fill="#0e3153"/>
+    <circle cx="81" cy="115" r="5" fill="white"/><circle cx="93" cy="129" r="2.6" fill="white"/>
+    <path d="M76 132Q86 145 96 132" stroke="#acfff3" stroke-width="2.5"/>
+    <path d="M69 115L61 106L78 111" fill="#352648"/>
+    <ellipse cx="71" cy="143" rx="12" ry="5" fill="#ff90a6" opacity=".56"/>
+    <path d="M66 141l-2 4m8-4-2 4m8-4-2 4" stroke="#ec7483" stroke-width="1.4"/>
+    <path d="M68 99q12-7 22-2" stroke="#816a9c" stroke-width="2.4" stroke-linecap="round"/>
+  </g>
+</defs>
+<circle cx="120" cy="122" r="103" fill="url(#sky)" stroke="#68e4ed" stroke-width="1.5"/>
+<circle cx="120" cy="122" r="111" stroke="#72e4f9" stroke-dasharray="1 6"/>
+<path d="M181 36A96 96 0 1 0 210 155A90 90 0 0 1 181 36" fill="#95fff3" opacity=".68"/>
+<use href="#side"/><use href="#side" transform="translate(240) scale(-1 1)"/>
+<g stroke="#25315b" stroke-width="2.4" stroke-linejoin="round">
+  <path d="M50 115Q34 57 95 43Q130 27 161 50Q204 68 190 130L173 185L66 183Z" fill="url(#hair)"/>
+  <path d="M70 207Q71 170 111 164L129 164Q169 170 170 207Q120 244 70 207" fill="#243862"/>
+  <path d="M80 174L110 163L120 177L130 163L160 174L120 205Z" fill="#f2fdff"/>
+  <path d="M79 178L120 204L161 178L149 202L120 217L91 202Z" fill="url(#horn)"/>
+  <path d="M120 184L132 199L120 215L108 199Z" fill="#56f6e2" stroke="#ffe6a3"/>
+  <path d="M55 100Q45 161 107 172Q120 176 133 172Q195 161 185 100L145 67L85 70Z" fill="#fff0e9"/>
+</g>
+<use href="#face"/><use href="#face" transform="translate(240) scale(-1 1)"/>
+<path d="M110 146Q120 150 130 146Q120 166 110 146Z" fill="#f8869f" stroke="#9b526b" stroke-width="2"/>
+<path d="M125 148h4l-3 5" fill="white"/>
+<path d="M112 45Q119 16 146 27Q129 27 126 45" fill="url(#hair)" stroke="#483f71" stroke-width="2"/>
+<path d="M119 40Q46 39 48 106Q45 158 79 177Q52 134 66 99Q94 96 109 74Q110 92 99 106Q129 100 139 72Q150 94 175 101Q186 147 161 178Q200 151 191 98Q183 37 119 40Z" fill="url(#hair)" stroke="#414471" stroke-linejoin="round" stroke-width="2.2"/>
+<path d="M66 80Q78 57 107 55M85 78L91 73M146 58Q165 64 171 78M119 83L126 70" stroke="#fff" stroke-linecap="round" stroke-width="5"/>
+<path d="M169 75A14 14 0 1 0 190 90A13 13 0 0 1 169 75" fill="#fff1ae" stroke="#c38148" stroke-width="1"/>
+<use href="#star" x="183" y="77"/><use href="#star" x="18" y="70"/><use href="#star" x="220" y="160"/><use href="#star" x="85" y="206"/>
+</svg>

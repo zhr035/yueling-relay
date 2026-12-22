@@ -1,0 +1,71 @@
+using System.Net;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace YueLingRelay.Core;
+
+public enum ProxyProtocol { Direct, Http, Https, Socks5 }
+public enum RouteMode { Direct, Proxy }
+public enum InstallationKind { MsixStore, MsixOffline, Portable, StandaloneExe, CodexCli, Custom }
+public enum LaunchMode { FollowDefault, CleanLaunch, BridgeDirect, BridgeProxy }
+public enum BindingState { Unbound, Starting, Bound, Failed }
+public enum ErrorCode
+{
+    YL1001 = 1001, // Invalid request
+    YL1002 = 1002, // Unsupported method
+    YL2001 = 2001, // Discovery
+    YL2002 = 2002, // Inspection
+    YL3001 = 3001, // Bridge
+    YL3999 = 3999  // Unexpected host failure
+}
+
+public sealed record ProxyProfile
+{
+    public ProxyProtocol Protocol { get; }
+    public string? Host { get; }
+    public int Port { get; }
+
+    public ProxyProfile(ProxyProtocol protocol, string? host = null, int port = 0)
+    {
+        if (!Enum.IsDefined(protocol) || (protocol == ProxyProtocol.Direct
+            ? host != null || port != 0
+            : Uri.CheckHostName(host) == UriHostNameType.Unknown || port is < 1 or > 65535))
+            throw new ArgumentException("Invalid proxy endpoint");
+        (Protocol, Host, Port) = (protocol, host, port);
+    }
+}
+
+public sealed record RouteSnapshot(ProxyProfile Profile)
+{
+    public ProxyProfile Profile { get; } = Profile ?? throw new ArgumentNullException(nameof(Profile));
+    public RouteMode Mode => Profile.Protocol == ProxyProtocol.Direct ? RouteMode.Direct : RouteMode.Proxy;
+}
+
+public sealed class RouteSnapshotStore
+{
+    private RouteSnapshot current = new(new(ProxyProtocol.Direct));
+    public RouteSnapshot Current => Volatile.Read(ref current);
+    public RouteSnapshot Exchange(RouteSnapshot next) =>
+        Interlocked.Exchange(ref current, next ?? throw new ArgumentNullException(nameof(next)));
+}
+
+public sealed record LaunchCapabilities(bool SupportsAliasLaunch, bool SupportsExeLaunch);
+public sealed record AppInstallation(InstallationKind Kind, string Executable, LaunchCapabilities Capabilities,
+    string? Version = null, string? PackageFamilyName = null, string? AppUserModelId = null,
+    string? ExecutionAlias = null, string? AliasPath = null);
+public sealed record DiscoveryResult(IReadOnlyList<AppInstallation> Installations, bool CliConfigExists, bool LegacyConfigExists);
+public sealed record BridgeStatus(string? Address, int ActiveTunnels, long TotalConnections, string? LastConnection);
+public sealed record ProxyKeyState(string Key, bool Present, string? Hash);
+public sealed record EnvironmentSnapshot(ProxyKeyState[] Process, ProxyKeyState[] User, int HkcuWrites = 0);
+public sealed record LaunchRequest(string Executable, LaunchMode Mode, IPEndPoint? Bridge, TimeSpan Timeout,
+    bool CaptureUntilExit = false);
+public sealed record LaunchResult(int Pid, int? ExitCode, string Stdout, string Stderr);
+
+public sealed record HostRpcRequest(string Jsonrpc, long Id, string Method, JsonElement Params);
+public sealed record HostRpcError(int Code, string Message, ErrorCode Data);
+public sealed record HostRpcResponse<T>(long? Id,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] T? Result,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] HostRpcError? Error = null)
+{
+    public string Jsonrpc => "2.0";
+}
