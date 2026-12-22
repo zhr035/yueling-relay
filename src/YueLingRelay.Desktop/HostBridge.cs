@@ -20,7 +20,8 @@ public interface IDesktopActions
 public sealed class HostBridge(IProxyBridge bridge, IInstallationDiscovery discovery, IEnvironmentInspector inspector,
     AtomicSettingsStore? store = null, IDesktopActions? desktop = null, LegacyUpstreamImporter? legacy = null,
     ICredentialStore? credentials = null, UpstreamHandshakeTester? tester = null, string? root = null,
-    Func<Hotkeys, Task>? applyHotkeys = null, TransactionalEnvironmentRepairer? repairer = null)
+    Func<Hotkeys, Task>? applyHotkeys = null, TransactionalEnvironmentRepairer? repairer = null,
+    CageSentinel? sentinel = null, LocalAiUsageScanner? scanner = null)
 {
     private static readonly JsonSerializerOptions Json = new()
     {
@@ -51,6 +52,12 @@ public sealed class HostBridge(IProxyBridge bridge, IInstallationDiscovery disco
     private sealed record KeyboardPreferences(Hotkeys Hotkeys);
     private sealed record ApplyRepair(RepairPreview[] Selected, bool Confirmed);
     private sealed record UndoRepair(Guid TxId, bool Confirmed);
+    private CageSentinel Cage => sentinel ?? throw new NotSupportedException();
+    private readonly SemaphoreSlim scanning = new(1, 1);
+    private volatile AppInstallation[] discovered = [];
+    public AppInstallation[] Discovered => discovered;
+    private sealed record Reset(bool AcceptNewIp = false);
+    private sealed record Multi(VendorRoute[] Targets);
     private sealed record Preset(string ProxyTargetId);
 
     private sealed record Toggle(bool Enabled);
@@ -84,10 +91,12 @@ public sealed class HostBridge(IProxyBridge bridge, IInstallationDiscovery disco
             request = JsonSerializer.Deserialize<HostRpcRequest>(message, Json);
             if (request is not { Jsonrpc: "2.0", Method.Length: > 0, Id: > 0 }) throw new JsonException();
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
-            deadline.CancelAfter(TimeSpan.FromSeconds(request.Method == "discovery.pickExecutable" ? 180 : request.Method == "diagnostics.run" ? 60 : 15));
+            deadline.CancelAfter(TimeSpan.FromSeconds(request.Method == "discovery.pickExecutable" ? 180 : request.Method.StartsWith("launch.", StringComparison.Ordinal)
+                || request.Method.StartsWith("cage.", StringComparison.Ordinal) || request.Method == "usage.scan" ? 110 :
+                request.Method == "diagnostics.run" ? 60 : 15));
             var ct = deadline.Token;
             object value;
-            if (request.Method is "diagnostics.run" or "bridge.connections" or "profiles.testHandshake" or "bridge.closeConnection" or "bridge.reconnectOld")
+            if (request.Method is "cage.panicTrip" or "cage.status" or "usage.scan" or "diagnostics.run" or "bridge.connections" or "profiles.testHandshake" or "bridge.closeConnection" or "bridge.reconnectOld")
                 value = await ExecuteAsync(request, ct);
             else if (request.Method == "bridge.status")
             {
@@ -100,7 +109,7 @@ public sealed class HostBridge(IProxyBridge bridge, IInstallationDiscovery disco
                 try { value = await ExecuteAsync(request, ct); }
                 finally { operations.Release(); }
             }
-            if (request.Method is not ("bridge.connections" or "bridge.status" or "settings.get" or "logs.recent" or "failover.health"))
+            if (request.Method is not ("cage.status" or "usage.scan" or "bridge.connections" or "bridge.status" or "settings.get" or "logs.recent" or "failover.health"))
                 Logs.Append(value switch
                 {
                     RepairSummary tx => $"{request.Method} {tx.State} conflicts={tx.Conflicts.Length}",
@@ -147,8 +156,11 @@ public sealed class HostBridge(IProxyBridge bridge, IInstallationDiscovery disco
     private async Task<DiscoveryResult> ScanAsync(RelaySettings settings, CancellationToken ct)
     {
         var scan = await discovery.ScanAsync(ct).WaitAsync(ct);
-        return scan with { Installations = [.. scan.Installations, .. settings.CustomInstallations.Select(path =>
-            new AppInstallation(InstallationKind.Custom, path, new(false, LocalExecutable.Valid(path))))] };
+        var found = scan.Installations.Concat(settings.CustomInstallations.Select(path =>
+            new AppInstallation(InstallationKind.Custom, path, new(false, LocalExecutable.Valid(path)),
+                Vendor: AiVendor.Custom, DisplayName: Path.GetFileNameWithoutExtension(path)))).ToArray();
+        discovered = found;
+        return scan with { Installations = found };
     }
 
     private async Task<object> ExecuteAsync(HostRpcRequest request, CancellationToken ct)
@@ -162,6 +174,27 @@ public sealed class HostBridge(IProxyBridge bridge, IInstallationDiscovery disco
         Task<SettingsResult> Change(Func<RelaySettings, RelaySettings> change) => Store.UpdateAsync(change, ct);
         switch (request.Method)
         {
+            case "cage.status": Empty(p); return Cage.Status;
+            case "cage.panicTrip": Empty(p); await Cage.PanicTripAsync(ct); return Cage.Status;
+            case "cage.verifyNow":
+            case "cage.pinCurrent":
+            case "cage.resetBreaker":
+                bool passed;
+                if (request.Method == "cage.resetBreaker")
+                    passed = await Cage.VerifyAndResetAsync(p.ValueKind != JsonValueKind.Undefined && Args<Reset>().AcceptNewIp, ct);
+                else
+                {
+                    Empty(p);
+                    passed = request.Method == "cage.pinCurrent" ? await Cage.PinCurrentBaselineAsync(ct) : await Cage.VerifyNowAsync(ct);
+                }
+                if (!passed) throw new ProxyException(bridge.IsBreakerTripped
+                    ? ErrorCode.YL3020 : ErrorCode.YL3021);
+                return Cage.Status;
+            case "usage.scan":
+                Empty(p);
+                await scanning.WaitAsync(ct);
+                try { return await (scanner ?? new()).ScanAsync((await Store.GetAsync(ct)).Settings.Subscriptions, ct); }
+                finally { scanning.Release(); }
             case "bridge.connections": Empty(p); return bridge.GetConnectionsSnapshot();
             case "bridge.reconnectOld":
                 Empty(p);
@@ -226,6 +259,27 @@ public sealed class HostBridge(IProxyBridge bridge, IInstallationDiscovery disco
                     return saved;
                 }
                 catch { await applyHotkeys(settings.Hotkeys); throw; }
+            case "cage.updatePolicy":
+                var policy = Args<CagePolicy>("enabled");
+                var guard = Cage;
+                var policyResult = await Change(s => s with { CagePolicy = policy });
+                guard.UpdatePolicy(policy);
+                if (policy.Enabled)
+                    await bridge.SwitchRouteAsync(policyResult.Settings.Snapshot(), SwitchMode.ReconnectOld);
+                return policyResult;
+            case "subscriptions.save":
+                var plan = Args<SubscriptionPlan>("id", "vendor", "name", "planTier", "billingCycle", "renewalDate");
+                return await Change(s => s with { Subscriptions = [.. s.Subscriptions.Where(x => x.Id != plan.Id), plan] });
+            case "subscriptions.delete":
+            case "subscriptions.renew":
+                var key = Args<ById>("id").Id;
+                var current = settings.Subscriptions.FirstOrDefault(x => x.Id == key) ?? throw new JsonException();
+                return await Change(s => s with { Subscriptions = request.Method == "subscriptions.delete"
+                    ? [.. s.Subscriptions.Where(x => x.Id != key)]
+                    : [.. s.Subscriptions.Select(x => x == current ? x.Renew() : x)] });
+            case "rules.applyMultiAiPreset":
+                var targets = Args<Multi>("targets").Targets;
+                return await Publish(settings with { Rules = RoutingRulePresets.CreateMultiAiPreset(targets) });
             case "rules.list": Empty(p); return settings.Rules.OrderBy(r => r.Priority);
             case "rules.save":
                 var rule = Args<RoutingRule>("id", "name", "enabled", "priority", "matchType", "pattern", "action");
@@ -321,16 +375,17 @@ public sealed class HostBridge(IProxyBridge bridge, IInstallationDiscovery disco
                 return await Change(s => s with { CustomInstallations = [.. s.CustomInstallations.Where(x => x != drop)] });
             case "launch.start":
             case "launch.startCli":
+                if (bridge.IsBreakerTripped) throw new ProxyException(ErrorCode.YL3020);
                 bool cli = request.Method == "launch.startCli";
                 var start = cli ? Args<Cli>("mode") : null;
                 var app = cli ? null : Args<Start>("mode");
                 var mode = start?.Mode ?? app!.Mode;
-                var launch = new LaunchOrchestrator(bridge, new ChildProcessLauncher(), secrets);
+                var launch = new LaunchOrchestrator(bridge, new ChildProcessLauncher(), secrets, sentinel);
                 var target = start?.Target ?? app?.Target;
                 var installs = (await ScanAsync(settings, ct)).Installations;
-                var match = installs.FirstOrDefault(i => (i.Kind == InstallationKind.CodexCli) == cli &&
-                    (target == null ? cli || i.PackageFamilyName != null : target == (i.AppUserModelId ?? i.Executable)) &&
-                    (cli ? !i.Executable.EndsWith(".ps1", StringComparison.OrdinalIgnoreCase) :
+                var match = installs.FirstOrDefault(i => i.IsCli == cli &&
+                    (target == null ? i.Vendor == AiVendor.Codex && (cli || i.PackageFamilyName != null) : target == (i.AppUserModelId ?? i.Executable)) &&
+                    (cli ||
                         i.Capabilities.SupportsAliasLaunch || i.Capabilities.SupportsExeLaunch));
                 return await launch.StartAsync(match ?? throw new FileNotFoundException(), mode, settings, ct, start?.WorkingDirectory);
             default: throw new MissingMethodException();

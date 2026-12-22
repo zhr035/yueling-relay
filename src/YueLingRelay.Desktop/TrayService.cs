@@ -10,8 +10,11 @@ internal sealed class TrayService : IDisposable
     private readonly NotifyIcon notify = new();
     private readonly ContextMenuStrip menu = new();
 
+    public void Alert(CageEvent item) => notify.ShowBalloonTip(10000, "YL3020 · Cage Guard",
+        $"{item.Reason} · {item.ClosedConnections} tunnels closed / 已切断", ToolTipIcon.Error);
+
     public TrayService(Action restore, Action exit, Func<BridgeStatus> status, Func<RelaySettings> settings,
-        Func<string, Task<string>> send)
+        Func<string, Task<string>> send, Func<CageStatus> cage, Func<AppInstallation[]> apps)
     {
         string T(string zh, string en) => settings().UiPreferences.Language == "en-US" ? en : zh;
         async void Run(string method, object parameters)
@@ -42,15 +45,19 @@ internal sealed class TrayService : IDisposable
         notify.DoubleClick += (_, _) => restore();
         var state = menu.Items.Add("");
         state.Enabled = false;
+        var guard = menu.Items.Add("");
+        guard.Enabled = false;
+        var panic = menu.Items.Add("", null, (_, _) => Run("cage.panicTrip", new { }));
+        var reset = menu.Items.Add("", null, (_, _) => Run("cage.resetBreaker", new { acceptNewIp = false }));
         var open = menu.Items.Add("", null, (_, _) => restore());
         var toggle = menu.Items.Add("", null, (_, _) => Run("bridge.toggle", new { enabled = status().Address == null }));
         menu.Items.Add(new ToolStripSeparator());
         var nodes = new ToolStripMenuItem();
         menu.Items.Add(nodes);
         var reconnect = menu.Items.Add("", null, (_, _) => Run("bridge.reconnectOld", new { }));
-        string Mode() => settings().ActiveProfileId == "direct" && settings().Rules.Length == 0 ? "BridgeDirect" : "BridgeProxy";
-        var app = menu.Items.Add("", null, (_, _) => Run("launch.start", new { mode = Mode() }));
-        var cli = menu.Items.Add("", null, (_, _) => Run("launch.startCli", new { mode = Mode() }));
+        string Mode() => !settings().CagePolicy.Enabled && settings().ActiveProfileId == "direct" && settings().Rules.Length == 0 ? "BridgeDirect" : "BridgeProxy";
+        var launch = new ToolStripMenuItem();
+        menu.Items.Add(launch);
         menu.Items.Add(new ToolStripSeparator());
         var quit = menu.Items.Add("", null, (_, _) => exit());
         menu.Opening += (_, _) =>
@@ -70,8 +77,24 @@ internal sealed class TrayService : IDisposable
             reconnect.Enabled = current.OldGenerationTunnels > 0;
             open.Text = T("打开月玲灵枢", "Open YueLing Relay");
             toggle.Text = current.Address == null ? T("启动本地代理桥", "Start bridge") : T("停止本地代理桥", "Stop bridge");
-            app.Text = T("启动 Codex Desktop", "Start Codex Desktop");
-            cli.Text = T("启动 Codex CLI", "Start Codex CLI");
+            var locked = cage().State == CageState.Tripped;
+            guard.Text = T("结界守卫", "Cage Guard") + " · " + (locked ? T("熔断中", "Locked") :
+                cage().State == CageState.Clear ? T("正常", "Clear") : cage().State.ToString());
+            panic.Text = T("紧急熔断 AI 连接", "Lock AI connections");
+            panic.Enabled = !locked;
+            reset.Text = T("复检出口并解锁", "Verify and unlock");
+            reset.Enabled = locked;
+            launch.Text = T("启动 AI 应用", "Launch AI");
+            launch.Enabled = !locked;
+            while (launch.DropDownItems.Count > 0) launch.DropDownItems[0].Dispose();
+            foreach (var app in apps().Where(i => i.IsCli || i.Capabilities.SupportsAliasLaunch || i.Capabilities.SupportsExeLaunch))
+            {
+                var target = app.AppUserModelId ?? app.Executable;
+                var label = (app.DisplayName ?? app.Vendor.ToString()) + " · " + System.IO.Path.GetFileName(app.Executable);
+                launch.DropDownItems.Add(label.Replace("&", "&&"), null, (_, _) =>
+                    Run(app.IsCli ? "launch.startCli" : "launch.start", new { mode = Mode(), target }));
+            }
+            launch.DropDownItems.Add(T("重新扫描", "Rescan"), null, (_, _) => Run("discovery.scan", new { }));
             quit.Text = T("彻底退出", "Exit");
         };
         notify.ContextMenuStrip = menu;

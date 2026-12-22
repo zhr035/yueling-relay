@@ -60,6 +60,9 @@ import { Rules } from './Rules'
 import { Doctor, Findings } from './Doctor'
 import { Recovery } from './Recovery'
 import { Sky } from './Sky'
+import { Guard, LockBanner, label } from './Guard'
+import { Summary, UsagePage } from './Usage'
+import type { Cage, Usage } from './rpc'
 import './style.css'
 
 const file = (path: string) => path.split(/[\\/]/).pop()
@@ -74,6 +77,19 @@ const blank = (): Profile => ({
   authType: 'None', dnsMode: 'Remote',
 })
 function Console() {
+  const [cage,setCage]=useState<Cage>()
+  const [usage,setUsage]=useState<Usage>()
+  const pendingScan=useRef<Promise<void>|null>(null)
+  const refreshUsage=async(force=false)=>{
+    if(pendingScan.current) {
+      if(!force) return pendingScan.current
+      await pendingScan.current
+    }
+    pendingScan.current=rpc('usage.scan').then(setUsage).finally(()=>{pendingScan.current=null})
+    return pendingScan.current
+  }
+  const panic=()=>void rpc('cage.panicTrip').then(setCage).catch(e=>fail(e.message))
+  const controls={cage,setCage,panic}
   const [health, track] = useState<Health>({})
   const [hotkeyConflict, flagConflict] = useState(false)
   const [hit, setHit] = useState('')
@@ -114,8 +130,10 @@ function Console() {
     Bound: t('已绑定', 'Bound') + ' · ' + status.activeTunnels + t(' 条隧道', ' tunnels'),
     Degraded: t('上游异常', 'Upstream error'), Failed: t('启动失败', 'Start failed')
   }[status.bindingState]
-  useEffect(() => setMode(direct && !split ? 'BridgeDirect' : 'BridgeProxy'), [activeProfileId, split])
+  useEffect(() => setMode(!config.settings.cagePolicy.enabled && direct && !split ? 'BridgeDirect' : 'BridgeProxy'), [activeProfileId, split, config.settings.cagePolicy.enabled])
   const errors: Record<string, string> = {
+    YL3020:t('结界熔断或出口尚未放行，请检查巡检记录。','Cage locked or exit pending. Check the audit timeline.'),
+    YL3021:t('出口未通过核验，已阻止启动。','Exit verification failed. Launch blocked.'),
     YL1001: t(
       '请检查输入与规则引用。更改代理地址或协议后，请重新输入或清除凭据。',
       'Check fields and rule references. Re-enter or clear credentials after changing the endpoint.',
@@ -165,6 +183,8 @@ function Console() {
       update(init.config)
       if (init.hotkeyConflict) { flagConflict(true); fail('YL4002') }
       setStatus(init.bridge)
+      setCage(await rpc('cage.status'))
+      void refreshUsage().catch(e=>fail(e.message))
       await discover()
     })
   }, [])
@@ -175,6 +195,8 @@ function Console() {
       pending = true
       const tick = generation.current
       try {
+        const guard=await rpc('cage.status')
+        if(!disposed) setCage(guard)
         const s = await rpc('bridge.status')
         if (page === 1) {
           const h = await rpc('failover.health')
@@ -199,6 +221,11 @@ function Console() {
     }, 1500)
     return () => { disposed = true; clearInterval(timer) }
   }, [status?.generation,page])
+  useEffect(()=>{
+    if(page!==9) return
+    const timer=setInterval(()=>{void refreshUsage().catch(e=>fail(e.message))},60000)
+    return ()=>clearInterval(timer)
+  },[page])
   useEffect(() => {
     document.documentElement.lang = ui.language
     const system = matchMedia('(prefers-color-scheme: light)')
@@ -225,6 +252,7 @@ function Console() {
     say('')
     edit(undefined)
     document.querySelector('main')?.scrollTo(0, 0)
+    if (i === 9) void refreshUsage().catch(e=>fail(e.message))
     if (i === 1) void run(async()=>track(await rpc('failover.health')))
     if (i === 4) void run(inspect)
     if (i === 3) void run(discover)
@@ -286,9 +314,9 @@ function Console() {
     t('环境守护', 'Environment'),
     t('设置', 'Settings'),
     t('分流规则','Rules'),
-    t('网络医生','Diagnostics'),
+    t('网络医生','Diagnostics'), t('结界守卫','Cage Guard'), t('用量与订阅','Usage & Plans'),
   ]
-  const icons = [LayoutDashboard, Waypoints, Activity, Boxes, ShieldCheck, Settings2, ListTree, Stethoscope]
+  const icons = [LayoutDashboard, Waypoints, Activity, Boxes, ShieldCheck, Settings2, ListTree, Stethoscope, ShieldCheck, Layers]
   const themes = { Dark: t('深色月夜', 'Dark'), Light: t('浅色月银', 'Light'), System: t('跟随系统', 'System') }
   const personas = { Guardian: t('月玲守护语', 'Guardian'), Professional: t('专业模式', 'Professional') }
   const modes = {
@@ -316,7 +344,7 @@ function Console() {
         onChange={(e) => setMode(e.target.value as Mode)}
       >
         {Object.entries(modes).map(([v, label]) => (
-          <option value={v} key={v}>
+          <option value={v} key={v} disabled={config.settings.cagePolicy.enabled && v!=='BridgeProxy'}>
             {label}
           </option>
         ))}
@@ -350,6 +378,7 @@ function Console() {
           <div className="eyebrow">
             <Sparkles />
             {guardian ? t('月玲守护中', 'Guardian active') : t('工作台概览', 'Workspace overview')}
+            <span className="tag">{label(t,cage?.state)} · {cage?.lastCheck?.countryCode??'—'}</span>
           </div>
           <h1>
             {guardian ? t('你好，我是月玲', 'Hello, I’m YueLing') : t('月玲灵枢', 'YueLing Relay')}
@@ -448,14 +477,11 @@ function Console() {
           </h2>
           {selector}
           <div className="actions">
-            <button className="primary" onClick={() => launch(false)}>
-              <Monitor />
-              Codex Desktop
-            </button>
-            <button onClick={() => launch(true)}>
-              <Terminal />
-              Codex CLI
-            </button>
+            {scan?.installations.filter(i=>i.isCli||i.capabilities.supportsAliasLaunch||i.capabilities.supportsExeLaunch)
+              .filter((i,index,all)=>all.findIndex(x=>x.displayName===i.displayName)===index)
+              .map(i=><button key={i.appUserModelId??i.executable} disabled={cage?.state==='Tripped'} onClick={()=>launch(i.isCli,i)}>
+                {i.isCli?<Terminal/>:<Monitor/>}{i.displayName??file(i.executable)}</button>)}
+            {!scan?.installations.length&&<button onClick={()=>navigate(3)}>{t('发现应用','Find apps')}</button>}
           </div>
           <details>
             <summary>{t('CLI 工作目录', 'CLI working directory')}</summary>
@@ -467,6 +493,7 @@ function Console() {
           </details>
         </section>
       </div>
+      <Summary data={usage} t={t} open={()=>navigate(9)}/>
       <section className="strip row">
         {badge}
         <p>
@@ -726,25 +753,26 @@ function Console() {
         !scan.installations.length && <p>{t('未发现安装项', 'No installations found')}</p>
       )}
       {scan?.installations.map((i) => {
-        const cli = i.kind === 'CodexCli',
+        const cli = i.isCli,
           custom = i.kind === 'Custom'
         const ready =
           i.capabilities.supportsAliasLaunch ||
           i.capabilities.supportsExeLaunch ||
-          (cli && /\.cmd$/i.test(i.executable))
+          cli
         const Icon = cli ? Terminal : Monitor
         return (
           <section key={i.appUserModelId ?? i.kind + i.executable} className="card compact stack">
             <div className="row">
               <h2>
                 <Icon />
-                {custom ? file(i.executable) : cli ? 'Codex CLI' : 'OpenAI Codex'}
+                {i.displayName??file(i.executable)}
+                <small className="tag">{i.vendor}</small>
                 <small className="tag">
                   {custom
                     ? t('自定义', 'Custom')
                     : cli
                       ? file(i.executable)
-                      : 'MSIX · ' +
+                      : !i.packageFamilyName ? t('独立版','Standalone') : 'MSIX · ' +
                         (i.kind === 'MsixStore' ? t('商店', 'Store') : t('离线', 'Offline')) +
                         ' ' +
                         i.version}
@@ -914,7 +942,7 @@ function Console() {
         {label}
         <select value={ui[key]} onChange={(e) => prefs({ [key]: e.target.value })}>
           {Object.entries(options).map(([v, n]) => (
-            <option value={v} key={v}>
+            <option value={v} key={v} disabled={config.settings.cagePolicy.enabled && v!=='BridgeProxy'}>
               {n}
             </option>
           ))}
@@ -978,7 +1006,7 @@ function Console() {
         <div className="stack compact">
           <h2>
             <img alt="" width="35" src="/yueling-avatar.png" />
-            {t('关于月玲灵枢', 'About YueLing Relay')} · v1.0.0
+            {t('关于月玲灵枢', 'About YueLing Relay')} · v2.0.0
           </h2>
           <p>MIT © YueLing Relay Contributors</p>
           <p>{t('开源致谢', 'Acknowledgements')} · Codex Proxy Switcher Win · React · Tailwind CSS · Lucide</p>
@@ -990,7 +1018,7 @@ function Console() {
   )
   const ThemeIcon = ui.theme === 'Dark' ? MoonStar : ui.theme === 'Light' ? Sun : Monitor
   return (
-    <div className="shell">
+    <div className={cage?.state==='Tripped'?'shell locked':'shell'}>
       <header>
         <div className="brand">
           <img alt="" src="/yueling-avatar.png" />
@@ -1037,9 +1065,10 @@ function Console() {
           </button>
         </div>
       </header>
+      <LockBanner {...panel} {...controls}/>
       <aside>
         <div className="caption">{t('工作台', 'Workspace')}</div>
-        {[0,1,2,6,7,3,4,5].map(i => {
+        {[0,8,9,1,2,6,7,3,4,5].map(i => {
           const n = nav[i]
           const Icon = icons[i]
           return (
@@ -1049,9 +1078,10 @@ function Console() {
             </button>
           )
         })}
+        <button className="panic" disabled={cage?.state==='Tripped'} onClick={panic}><Power/>{t('紧急熔断','Lock now')}</button>
         <div className="foot">
           <Orbit />
-          v1.0.0
+          v2.0.0
         </div>
       </aside>
       <main>
@@ -1075,7 +1105,8 @@ function Console() {
           )}
           {[overview, nodes, <MonitorPage status={status} t={t} reconnect={reconnect}
             close={id => run(async () => setStatus((await rpc('bridge.closeConnection', { id })).bridge))} />, apps, environment, settings, <Rules {...panel}/>,
-            <Doctor {...panel} report={report} start={start}/>][page]}
+            <Doctor {...panel} report={report} start={start}/>, <Guard {...panel} {...controls}/>,
+            <UsagePage {...panel} data={usage} refresh={()=>refreshUsage(true)}/>][page]}
         </fieldset>
       </main>
       {busy && <div className="progress" />}

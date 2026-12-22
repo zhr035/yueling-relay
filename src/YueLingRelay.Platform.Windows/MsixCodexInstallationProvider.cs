@@ -9,7 +9,7 @@ namespace YueLingRelay.Platform.Windows;
 public sealed class MsixCodexInstallationProvider : IInstallationProvider
 {
     public static bool IsTarget(string name, bool resource, bool bundle) =>
-        !resource && !bundle && name == "OpenAI.Codex";
+        !resource && !bundle && name is "OpenAI.Codex" or "Claude" or "Anthropic.Claude";
 
     public static AppInstallation[] Latest(IEnumerable<AppInstallation> installations) =>
         installations.OrderByDescending(i => Version.Parse(i.Version!))
@@ -48,18 +48,24 @@ public sealed class MsixCodexInstallationProvider : IInstallationProvider
         {
             DtdProcessing = DtdProcessing.Prohibit, MaxCharactersInDocument = 4 * 1024 * 1024
         });
+        bool claude = family.StartsWith("Claude_", StringComparison.OrdinalIgnoreCase) ||
+            family.StartsWith("Anthropic.Claude_", StringComparison.OrdinalIgnoreCase);
         var app = XDocument.Load(reader).Descendants()
             .Where(e => e.Name.LocalName == "Application" && e.Attribute("Executable") != null && e.Attribute("Id") != null)
             .Where(e => !e.DescendantsAndSelf().Attributes().Any(a => a.Name.LocalName == "AppListEntry" &&
                 a.Value.Equals("none", StringComparison.OrdinalIgnoreCase)))
+            .Where(e => (string?)e.Attribute("Id") is not ("SshAskpass" or "SshProxy" or "MakeDataFolder"))
+            .Where(e => !claude || (string?)e.Attribute("Id") == "Claude")
             .OrderByDescending(e => (string?)e.Attribute("Id") == "App")
             .FirstOrDefault() ?? throw new InvalidDataException("No visible application");
         string? alias = app.Descendants().Where(e => e.Name.LocalName == "ExecutionAlias")
             .Select(e => (string?)e.Attribute("Alias"))
-            .FirstOrDefault(a => a != null && a == Path.GetFileName(a) && a.EndsWith(".exe", StringComparison.OrdinalIgnoreCase));
+            .OrderByDescending(a => a == (claude ? "claude-desktop.exe" : "chatgpt-desktop.exe"))
+            .FirstOrDefault(a => a != null && (!claude || a == "claude-desktop.exe") && a == Path.GetFileName(a) && a.EndsWith(".exe", StringComparison.OrdinalIgnoreCase));
         string? path = alias == null ? null :
             new[] { Path.Combine(apps, family, alias), Path.Combine(apps, alias) }.FirstOrDefault(File.Exists);
         return new(kind, app.Attribute("Executable")!.Value, new(path != null, false), version,
-            family, $"{family}!{app.Attribute("Id")!.Value}", alias, path);
+            family, $"{family}!{app.Attribute("Id")!.Value}", alias, path,
+            claude ? AiVendor.Claude : AiVendor.Codex, claude ? "Claude Desktop" : "Codex Desktop");
     }
 }

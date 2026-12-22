@@ -18,6 +18,17 @@ public sealed class LoopbackProxyBridge(RouteSnapshotStore? routes = null, IUpst
     private long total;
     private bool disposed;
 
+    internal ConnectionRegistry Registry => registry;
+    public ErrorCode? BreakerError => registry.BreakerError;
+    public bool IsBreakerTripped => BreakerError != null;
+    public async Task<int> TripBreakerAsync(ErrorCode code, CancellationToken ct = default)
+    {
+        var (count, drained) = registry.Trip(code);
+        await drained.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        return count;
+    }
+    public void ResetBreaker() => registry.ResetBreaker();
+
     public BridgeStatus Status => registry.Status(endpoint?.ToString(), Interlocked.Read(ref total));
     public BridgeConnectionsSnapshot GetConnectionsSnapshot() => registry.Snapshot();
     public Task<SwitchResult> SwitchRouteAsync(RouteSnapshot next, SwitchMode mode, CancellationToken ct = default) =>
@@ -99,6 +110,7 @@ public sealed class LoopbackProxyBridge(RouteSnapshotStore? routes = null, IUpst
 
     private async Task HandleAsync(TcpClient client, IPEndPoint local, CancellationToken token)
     {
+        bool locked = IsBreakerTripped;
         using var owned = client;
         using var setup = CancellationTokenSource.CreateLinkedTokenSource(token);
         setup.CancelAfter(TimeSpan.FromSeconds(15));
@@ -107,13 +119,16 @@ public sealed class LoopbackProxyBridge(RouteSnapshotStore? routes = null, IUpst
         ErrorCode? failure = null;
         try
         {
+            if (locked) throw new ProxyException(ErrorCode.YL3020);
             var stream = client.GetStream();
             var request = await ProxyRequest.ReadAsync(stream, setup.Token);
             entry = registry.Register(request, token);
             using var cancelSetup = entry.Stop.Token.Register(setup.Cancel);
+            using var abortClient = entry.Stop.Token.Register(client.Dispose);
             var router = new RoutedConnector(upstream, Health);
             using var target = await router.ConnectAsync(entry,
                 new(request.Host, request.Port, request.AbsoluteHeader), local, setup.Token);
+            using var abortRemote = entry.Stop.Token.Register(target.Abort);
             bool httpProxy = request.OriginHeader != null && entry.Selected.Profile.Protocol is ProxyProtocol.Http or ProxyProtocol.Https;
             var remote = target.Stream;
             if (!httpProxy)
@@ -166,6 +181,7 @@ public sealed class LoopbackProxyBridge(RouteSnapshotStore? routes = null, IUpst
             string status = failure switch
             {
                 ErrorCode.YL1001 or ErrorCode.YL3015 => "400 Bad Request",
+                ErrorCode.YL3020 => "503 Service Unavailable\r\nX-YueLing-Error: YL3020",
                 ErrorCode.YL3016 => "403 Forbidden",
                 ErrorCode.YL3004 => "408 Request Timeout",
                 _ => "502 Bad Gateway"
@@ -177,8 +193,17 @@ public sealed class LoopbackProxyBridge(RouteSnapshotStore? routes = null, IUpst
                 deadline.CancelAfter(TimeSpan.FromSeconds(2));
                 try
                 {
-                    await client.GetStream().WriteAsync(Encoding.ASCII.GetBytes(
+                    var responseStream = client.GetStream();
+                    await responseStream.WriteAsync(Encoding.ASCII.GetBytes(
                         $"HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"), deadline.Token);
+                    if (failure == ErrorCode.YL3020)
+                    {
+                        // FIN after the response. Discard pending input to avoid a Windows RST masking the 503.
+                        client.Client.Shutdown(SocketShutdown.Send);
+                        deadline.CancelAfter(300);
+                        try { await responseStream.CopyToAsync(Stream.Null, 4096, deadline.Token); }
+                        catch (OperationCanceledException) when (deadline.IsCancellationRequested) { /* bounded drain */ }
+                    }
                 }
                 catch (Exception writeError) { Trace.TraceWarning("Error response: {0}", writeError.GetType().Name); }
             }

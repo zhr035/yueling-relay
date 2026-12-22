@@ -1,6 +1,8 @@
 . (Join-Path $PSScriptRoot 'common.ps1')
 Add-Type -AssemblyName System.IO.Compression.FileSystem
-$name = 'YueLingRelay-v1.0.0-win-x64'
+$version = ([xml](Get-Content -Raw -LiteralPath (Join-Path $repoRoot 'Directory.Build.props'))).Project.PropertyGroup.Version
+if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid release version' }
+$name = "YueLingRelay-v$version-win-x64"
 $release = Join-Path $repoRoot 'artifacts\release'
 $stage = Join-Path $release "staging\$name"
 $zip = Join-Path $release "$name-portable.zip"
@@ -57,7 +59,7 @@ foreach ($item in @(
     }
 }
 $app = Get-Item -LiteralPath (Join-Path $stage 'YueLingRelay.Desktop.exe')
-if ($app.VersionInfo.ProductVersion -ne '1.0.0') { throw 'Unexpected product version' }
+if ($app.VersionInfo.ProductVersion -ne $version) { throw 'Unexpected product version' }
 if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip }
 [IO.Compression.ZipFile]::CreateFromDirectory($stage, $zip, [IO.Compression.CompressionLevel]::Optimal, $true)
 $sum = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant()

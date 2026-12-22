@@ -2,6 +2,10 @@ namespace YueLingRelay.Core;
 
 public interface IProxyBridge : IAsyncDisposable
 {
+    bool IsBreakerTripped { get; }
+    ErrorCode? BreakerError { get; }
+    Task<int> TripBreakerAsync(ErrorCode code, CancellationToken ct = default);
+    void ResetBreaker();
     Task<SwitchResult> SwitchRouteAsync(RouteSnapshot next, SwitchMode mode, CancellationToken ct = default);
     BridgeConnectionsSnapshot GetConnectionsSnapshot();
     Task<int> CloseOldConnectionsAsync(CancellationToken ct = default);

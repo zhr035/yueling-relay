@@ -13,6 +13,11 @@ export type PanelProps = {
 export function Rules({config, t, run, update, say}: PanelProps) {
   const { rules, failoverGroups: groups, profiles, uiPreferences } = config.settings
   const nodes = profiles.slice(1)
+  const [routes, route] = useState<Record<string,string>>({})
+  const selected = Object.entries(routes).filter(([,v])=>v).map(([vendor,v])=>{
+    const [action,targetId] = v.split(':')
+    return {vendor,action,targetId}
+  })
   const [node, choose] = useState(nodes[0]?.id ?? '')
   const [rule, edit] = useState<Rule>()
   const [group, change] = useState<Group>()
@@ -31,6 +36,21 @@ export function Rules({config, t, run, update, say}: PanelProps) {
     <div className="row"><h1>{t('分流规则','Routing rules')}</h1>
       <button className="primary" onClick={() => edit({ id:crypto.randomUUID(), name:'', enabled:true,
         priority:1, matchType:'DomainSuffix', pattern:'', action:'Reject' })}><Plus/>{t('新增规则','Add rule')}</button></div>
+    <section className="card stack compact">
+      <h2><WandSparkles/>{t('多 AI 全家桶分厂商分流','Multi-AI vendor routes')}</h2>
+      <p>{t('可单选或组合。其余目标直连，结界防裸连开启时会拒绝直连。','Select one or more. Unmatched traffic goes direct unless Cage blocks direct connections.')}</p>
+      <div className="fields">{['Codex','Claude','Antigravity','Cursor'].map(v=><label key={v}>{v}
+        <select value={routes[v]??''} onChange={e=>route({...routes,[v]:e.target.value})}>
+          <option value="">{t('跳过','Skip')}</option>
+          {(['Profile','FailoverGroup'] as const).map(a=><optgroup key={a} label={actions[a]}>
+            {targets(a).map(x=><option key={x.id} value={a+':'+x.id}>{x.name}</option>)}
+          </optgroup>)}
+        </select></label>)}</div>
+      <button className="primary" disabled={!selected.length} onClick={()=>{
+        if(!rules.length || confirm(t('替换全部规则？','Replace all rules?')))
+          void save(()=>rpc('rules.applyMultiAiPreset',{targets:selected}))
+      }}>{t('生成分流规则','Apply routes')}</button>
+    </section>
     <section className="card stack compact">
       <h2><WandSparkles/>{t('OpenAI / Codex 智能分流模板','OpenAI / Codex split routing')}</h2>
       <p>{uiPreferences.personaMode === 'Guardian' ? t('我会把指定域名送到所选节点，其余目标直连。','I’ll route selected domains via this profile and connect directly elsewhere.')

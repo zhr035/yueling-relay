@@ -1,16 +1,16 @@
-# 月玲灵枢 v1.0.0 使用指南
+# 月玲灵枢 v2.0.0 使用指南
 
-[安装](#install) · [第一次启动](#start) · [路由与故障转移](#rules) · [九层诊断](#doctor) · [修复与回滚](#repair) · [错误码](#errors) · [English](#walkthrough)
+[安装](#install) · [第一次启动](#start) · [结界守卫](#cage) · [用量与订阅](#usage) · [路由与故障转移](#rules) · [九层诊断](#doctor) · [修复与回滚](#repair) · [错误码](#errors) · [English](#walkthrough)
 
 <a id="install"></a>
 ## 1　下载、校验与编译
 
 使用 Windows x64，目标平台为 Windows 10 版本 2004（19041）及以上。便携版包含 .NET 运行时，仍需要 Microsoft Edge WebView2 Runtime。便携指程序目录可以移动，用户数据和加密密钥仍属于本机当前用户。
 
-从同一 Release 下载 `YueLingRelay-v1.0.0-win-x64-portable.zip` 和 `SHA256SUMS.txt`，放到同一个空目录。在该目录打开 Windows PowerShell 5.1，运行以下命令。
+从同一 Release 下载 `YueLingRelay-v2.0.0-win-x64-portable.zip` 和 `SHA256SUMS.txt`，放到同一个空目录。在该目录打开 Windows PowerShell 5.1，运行以下命令。
 
 ```powershell
-$file = 'YueLingRelay-v1.0.0-win-x64-portable.zip'
+$file = 'YueLingRelay-v2.0.0-win-x64-portable.zip'
 $expected = ((Get-Content -LiteralPath .\SHA256SUMS.txt -First 1) -split '\s+')[0]
 $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash
 if ($expected -ne $actual) { throw 'SHA256 mismatch' }
@@ -58,9 +58,35 @@ pnpm --version
 
 「桥接直连」影响这座桥接收的所有新连接。需要分流时选「桥接代理」，即使当前节点显示 Direct。停桥会断开现有连接，重启桥可能换端口，原进程持有的旧地址不会自动更新。
 
-「应用管理」可刷新当前用户注册的 MSIX、CLI 和自定义 EXE。MSIX 以包清单中可见的主入口和执行别名为准。缺少可用别名时检查应用执行别名设置。CLI 可指定已存在的本地工作目录。脚本入口 `codex.ps1` 仅用于发现。自定义 EXE 用文件选择器添加，移除只删除列表记录。
+「应用管理」可刷新当前用户注册的 MSIX、CLI 和自定义 EXE。MSIX 以包清单中可见的主入口和执行别名为准。缺少可用别名时检查应用执行别名设置。CLI 可指定已存在的本地工作目录。CLI 使用独立 PowerShell 终端，支持 EXE、CMD 和 PS1，脚本仍受系统执行策略限制。请先检查发现的路径是否可信。自定义 EXE 用文件选择器添加，移除只删除列表记录。
 
 从概览或应用管理启动后，让目标应用产生一次新请求。到「连接监控」看活跃隧道和最近 100 条记录，核对目标、命中规则、故障组、实际出口、代次和流量。监听中表示本地端口已打开。已绑定表示观察到连接，无法据此识别具体进程。客户端不使用环境变量、命中 NO_PROXY、复用单实例或保持原隧道时，新请求可能不会出现。请自行保存工作、正常退出旧实例并重新启动。
+
+### 多 AI 应用与分流
+
+「应用管理」按厂商标识 Codex Desktop 和 Claude Desktop 的 MSIX 主入口，优先查找包下的 chatgpt-desktop.exe 和 claude-desktop.exe，再查全局别名。还支持独立版 Claude、Antigravity Desktop、Cursor IDE、Codex CLI、Claude Code、Antigravity CLI（agy）、Gemini CLI。托盘可以重新扫描和启动已发现的应用。
+
+在「分流规则」为一个或多个厂商指定节点或故障组。Antigravity 模板覆盖相应 Google AI 域名。载入会替换现有规则，其他目标默认直连。规则按域名匹配，使用同一域名的工具共享规则。可手工补充域名，或将默认规则改为拒绝。
+
+<a id="cage"></a>
+### 结界守卫
+
+1. 旧配置升级后默认关闭。先选好可信代理，再到「结界守卫」设置地区、固定 IP 与巡检间隔。允许地区留空时仅按禁止列表过滤，禁止列表优先。默认禁止 CN、HK、MO、RU、KP、IR、BY。使用两位国家或地区代码。
+2. 保存并启用后仅允许桥接代理启动。默认每次启动前实时核验。关闭先检后放允许提前启动进程，桥仍需通过该路由代次的核验才转发。**启用或重新保存开启状态的策略、结界开启时更换路由都会关闭旧隧道**，包括平滑切换。开启防裸连会拒绝所有直连规则及故障组直连回退。
+3. 手动检查及后台检查依次尝试 ipinfo.io、api.ip.sb 和 ipwho.is 的 HTTPS 服务，每次出口探测总超时 8 秒。检查活动代理及启用规则引用的节点，包括组内备用节点。任一节点违规都会影响整个桥。防裸连还会直连探测服务比较主机 IP，服务方可以看到相应来源 IP。探测不发送 AI 会话或账号信息。
+4. 固定 IP 适用于所有受检节点。留空时首次通过会在本次运行中按节点建立基线。「锁定当前出口为基线」会重新核验后更新自动基线。启用锁定或漂移熔断任一项都会拦截自动基线变化。只有桥监听时自动巡检，间隔 10 至 300 秒，默认 30 秒。探测本身另耗时。代理出口和直连 IP 相同也可能由共享出口导致。
+5. IP 漂移、地区违规、裸连风险、代理认证失败立即触发熔断，普通探测失败连续两次触发。托盘或侧栏可以手动熔断。桥锁定后取消所有受管隧道，对新请求返回 503 和 YL3020。最近 50 条事件、锁定状态与自动基线在内存中，固定 IP 随策略保存。切换节点、停启桥或关闭策略不会解除本次锁定。修复原因后选择「复检出口并解锁」。更换可信出口时可以接受新自动基线，仍须通过显式固定 IP、地区与防裸连检查。
+6. **检测与断流有时间差**。桥能在发现异常后立即发出取消，无法保证毫秒级发现公网变化。已发出的数据无法撤回。忽略代理环境的客户端、未通过本桥的连接和探测间隙的出口变化不在保护范围内。
+
+<a id="usage"></a>
+### 用量与订阅
+
+打开工作台、进入「用量与订阅」或点击刷新时离线读取本地指标，停留在用量页时每分钟更新一次。不会请求计费接口，也不打开 AI 凭据或登录文件。只扫描近 30 天修改的 JSONL，按字段跳过正文，跳过重解析点、异常行和超过 4 MiB 的行。今日按本地自然日，其他窗口按滚动时长。无可用记录时合计为零，不代表账号实际用量为零。
+
+- Codex 读取 sessions 和 archived_sessions。每个文件只取最新累计 Token，按该记录时间归入窗口。跨日会话可能高估当日用量。5 小时和 7 天窗口以最新 rate_limits 的实际分钟数为准，重置倒计时来自本机快照，窗口结束后需等新事件。套餐与点数缺失时不推断权益。
+- Claude Code 从 projects 读取使用指标，按 uuid 或请求标识去重。模型占比按近 30 天计算。仅为比较，示例输入单价按每百万 Token 的 USD 金额设为 Opus 5、Haiku 1、其他 3，输出、缓存读写分别乘 5、0.1、1.25。估算不代表官方价格或账单，订阅制不据此另扣费。
+- Antigravity 的 conversations、brain 与 Gemini 的 history 分开统计直接子项总数和近 24 小时、7 天、30 天修改量。只看元数据，同一会话可能在多处出现。
+- 手动填写订阅台账，备注勿含凭据。剩余 7 天进入临期，3 天及以内高亮，过期显示逾期天数。月度和年度按日历顺延，自定义与预付按周期天数顺延。续期只更新本地记录，不付款、不操作厂商账号。月支出按币种分别统计未过期记录，年付除以 12，天数制按 30 天折算。
 
 <a id="rules"></a>
 ## 3　分流规则与故障组
@@ -176,6 +202,8 @@ HEAD 不验证模型调用、账号权益或 WebSocket 升级。证书校验遵�
 | YL3014 | TLS 验证失败，按失败层区分上游与目标证书。 |
 | YL3015 | 检测到自递归，代理不能指向本桥。 |
 | YL3016 | 本地规则拒绝。查看命中记录和优先级。 |
+| YL3020 | 结界已熔断或桥正在等待核验。确认策略、出口和事件记录，修复后复检解锁。 |
+| YL3021 | 启动前出口核验未通过，未创建子进程。检查代理、地区和启动模式。 |
 | YL3999 | 宿主发生未归类错误。保留脱敏报告与复现步骤。 |
 | YL4001 / YL4002 | 配置损坏被隔离 / 全局快捷键不可用。 |
 | YL4101 / YL4102 / YL4103 | 旧版配置读取失败 / 已剔除凭据 / 已忽略无效路径。 |
@@ -188,6 +216,10 @@ HEAD 不验证模型调用、账号权益或 WebSocket 升级。证书校验遵�
 **Connect.** Add a profile with a bare hostname, port and matching protocol. Store authentication only in the credential fields. Test the handshake and switch profiles. Proxy bridge uses rules. Direct bridge temporarily bypasses them for all new connections on the shared listener. Clean launch removes four proxy variables from the child. Inherit defaults keeps the parent environment. Some apps reuse an existing process or ignore proxy variables. Check Connections after generating fresh traffic.
 
 **Route.** Lower numbers win. Domain suffix includes the root and subdomains at label boundaries. Port ranges are inclusive. The preset replaces rules and defaults other traffic to Direct. For stricter routing change the default to Reject or a group. Create an ordered group, add profiles, then assign a rule to the group. Direct fallback is opt-in. Three consecutive failures trigger a 30-second cooldown. Authentication and certificate errors require attention. Existing sessions are never replayed.
+
+**Cage Guard.** Opt in after selecting a proxy. External HTTPS IP checks cover the active proxy and vendor targets. Leak checks also disclose the direct exit to the probe service. Guarded route changes close old tunnels. A failed launch check blocks process creation (YL3021). A trip locks the bridge (YL3020) until a successful recheck. Polling cannot protect traffic between checks or clients bypassing the bridge.
+
+**Usage & Plans.** Refresh offline Codex quota snapshots, Claude token estimates and activity metadata. Track local plans, days remaining and 7/3-day alerts. Advancing a cycle only edits the ledger.
 
 **Diagnose.** Choose a profile or Direct to independently test four endpoints. Follow the first failed layer from network, configuration, DNS, TCP, proxy handshake and authentication through tunnel, target TLS and HTTP. A 401 confirms reachability. Check access for 403, wait on 429 and investigate service availability for 5xx. HEAD does not test model usage or WebSocket upgrades. Export locally, review the redacted JSON and copy the Markdown summary.
 

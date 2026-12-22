@@ -60,8 +60,34 @@ public sealed record RoutingRule(string Id, string Name, bool Enabled, int Prior
     }
 }
 
+public sealed record VendorRoute(AiVendor Vendor, RuleAction Action, string TargetId);
+
 public static class RoutingRulePresets
 {
+    public static RoutingRule[] CreateMultiAiPreset(params VendorRoute[] targets)
+    {
+        if (targets.Length == 0 || targets.DistinctBy(t => t.Vendor).Count() != targets.Length)
+            throw new ArgumentException("Invalid vendors");
+        List<RoutingRule> rules = [];
+        foreach (var target in targets)
+        {
+            if (target.Action is not (RuleAction.Profile or RuleAction.FailoverGroup))
+                throw new ArgumentException("Invalid target");
+            string[] hosts = target.Vendor switch
+            {
+                AiVendor.Codex => ["auth.openai.com", "ws.chatgpt.com", "chatgpt.com", "openai.com", "oaistatic.com", "oaiusercontent.com"],
+                AiVendor.Claude => ["api.anthropic.com", "claude.ai", "anthropic.com", "claude.com", "statsig.anthropic.com"],
+                AiVendor.Antigravity or AiVendor.Gemini => ["generativelanguage.googleapis.com", "ai.google.dev", "cloudcode-pa.googleapis.com", "antigravity.google"],
+                AiVendor.Cursor => ["api2.cursor.sh", "cursor.sh", "cursor.com"],
+                _ => throw new ArgumentException("Unsupported vendor")
+            };
+            foreach (var host in hosts)
+                rules.Add(new($"ai-{rules.Count}", host, true, 10 + rules.Count, MatchType.DomainSuffix,
+                    host, target.Action, target.TargetId));
+        }
+        return [.. rules, new("ai-default", "Direct", true, 10000, MatchType.Default, "", RuleAction.Direct)];
+    }
+
     public static RoutingRule[] CreateOpenAiSplitRules(string proxyTargetId)
     {
         string[] hosts = ["auth.openai.com", "ws.chatgpt.com", "chatgpt.com", "openai.com", "oaistatic.com", "oaiusercontent.com"];

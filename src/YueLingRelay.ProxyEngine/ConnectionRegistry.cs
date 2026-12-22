@@ -12,12 +12,67 @@ internal sealed class ConnectionRegistry(RouteSnapshotStore store)
     private BindingState state;
     private ErrorCode? error;
     private string? last;
+    private ErrorCode? breaker;
+    private bool guarded, rejectDirect;
+    private long? verified;
+    public ErrorCode? BreakerError { get { lock (sync) return breaker; } }
+    public RouteSnapshot Current => store.Current;
+    public bool NeedsApproval { get { lock (sync) return guarded && verified != store.Current.Generation; } }
+    public void ResetBreaker() { lock (sync) breaker = null; }
+
+    public void Guard(bool enabled, bool reject)
+    {
+        lock (sync)
+        {
+            if (enabled) CancelActive();
+            guarded = enabled;
+            rejectDirect = enabled && reject;
+            verified = null;
+        }
+    }
+
+    public bool Approve(long generation, bool reset)
+    {
+        lock (sync)
+        {
+            if (generation != store.Current.Generation) return false;
+            verified = generation;
+            if (reset) breaker = null;
+            return true;
+        }
+    }
+
+    public (int Count, Task Drained) Trip(ErrorCode code)
+    {
+        lock (sync)
+        {
+            breaker = code;
+            var drained = Task.WhenAll(active.Values.Select(item => item.Done.Task));
+            return (CancelActive(), drained);
+        }
+    }
+
+    // CancelAsync marks tokens synchronously. Registered socket aborts run outside this lock.
+    private int CancelActive()
+    {
+        int count = 0;
+        foreach (var item in active.Values)
+        {
+            if (item.Stop.IsCancellationRequested) continue;
+            item.Stop.CancelAsync().ContinueWith(t =>
+                System.Diagnostics.Trace.TraceError("Cancellation: {0}", t.Exception!.GetType().Name),
+                TaskContinuationOptions.OnlyOnFaulted);
+            count++;
+        }
+        return count;
+    }
 
     internal sealed class Entry(ConnectionRegistry owner, long id, RouteSnapshot route, ProxyRequest request,
         CancellationToken token) : IDisposable
     {
         private readonly DateTimeOffset start = DateTimeOffset.UtcNow;
         private long up, down;
+        public bool RejectDirect { get; init; }
         public long Id => id;
         public RouteSnapshot Route { get; } = route;
         public volatile RouteSnapshot Selected = route;
@@ -47,7 +102,9 @@ internal sealed class ConnectionRegistry(RouteSnapshotStore store)
     {
         lock (sync)
         {
-            var item = new Entry(this, ++sequence, store.Current, request, token);
+            if (breaker != null || guarded && verified != store.Current.Generation)
+                throw new ProxyException(ErrorCode.YL3020);
+            var item = new Entry(this, ++sequence, store.Current, request, token) { RejectDirect = rejectDirect };
             active.Add(item.Id, item);
             return item;
         }
@@ -55,7 +112,13 @@ internal sealed class ConnectionRegistry(RouteSnapshotStore store)
 
     public void SetState(BindingState next, ErrorCode? failure = null)
     {
-        lock (sync) { state = next; error = failure; last = null; }
+        lock (sync)
+        {
+            state = next;
+            error = failure;
+            last = null;
+            if (next == BindingState.Unbound) verified = null;
+        }
     }
 
     public void Ready(Entry item)
@@ -115,6 +178,8 @@ internal sealed class ConnectionRegistry(RouteSnapshotStore store)
         long generation;
         lock (sync)
         {
+            // Guarded tunnels cannot outlive the set of monitored exits.
+            if (guarded) mode = SwitchMode.ReconnectOld;
             generation = checked(store.Current.Generation + 1);
             store.Exchange(next with { Generation = generation });
             if (state is BindingState.Bound or BindingState.Degraded) SetState(BindingState.Listening);

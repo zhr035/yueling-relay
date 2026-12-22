@@ -15,6 +15,7 @@ public sealed class UpstreamConnection(TcpClient client) : IDisposable
 {
     public Stream Stream { get; internal set; } = client.GetStream();
     public ReadOnlyMemory<byte> Prefix { get; internal set; }
+    internal void Abort() => client.Dispose();
     public void Shutdown() => client.Client.Shutdown(SocketShutdown.Send);
     public void Dispose()
     {

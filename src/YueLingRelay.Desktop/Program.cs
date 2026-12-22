@@ -36,6 +36,7 @@ public sealed class RelayWindow : Window, IDesktopActions
     private readonly RouteSnapshotStore routes = new();
     private readonly CancellationTokenSource closing = new();
     private readonly HostBridge rpc;
+    private readonly CageSentinel cage;
     private readonly Uri page = new($"https://{Host}/index.html");
     private bool drained;
     private bool exiting;
@@ -109,9 +110,16 @@ public sealed class RelayWindow : Window, IDesktopActions
         var credentials = new DpapiCredentialStore(Path.Combine(dataRoot, "secrets"));
         var connector = new CompositeUpstreamConnector(credentials);
         proxy = new(routes, connector);
+        cage = new(proxy, new HttpEgressProbe(connector));
+        cage.Alert += item =>
+        {
+            Dispatcher.InvokeAsync(() => { if (!closing.IsCancellationRequested) tray?.Alert(item); });
+            System.Diagnostics.Trace.TraceWarning("YL3020 {0} closed={1}", item.Reason, item.ClosedConnections);
+            new RedactingLogStore(Path.Combine(dataRoot, "logs")).Append($"YL3020 {item.Reason} closed={item.ClosedConnections}");
+        };
         rpc = new(proxy, new InstallationDiscovery(), new WindowsEnvironmentInspector(), new AtomicSettingsStore(Path.Combine(dataRoot, "config")),
             this, credentials: credentials, tester: new UpstreamHandshakeTester(connector), root: dataRoot,
-            repairer: TransactionalEnvironmentRepairer.Create(dataRoot),
+            sentinel: cage, repairer: TransactionalEnvironmentRepairer.Create(dataRoot),
             applyHotkeys: keys => Dispatcher.InvokeAsync(() => hotkeys!.Apply(keys)).Task);
         Icon = System.Windows.Media.Imaging.BitmapFrame.Create(new Uri(Shortcut.IconPath));
 #if DEBUG
@@ -134,6 +142,7 @@ public sealed class RelayWindow : Window, IDesktopActions
             var settings = (await rpc.Store.GetAsync(closing.Token)).Settings;
             if (closing.IsCancellationRequested) return;
             routes.Exchange(settings.Snapshot() with { Generation = 1 });
+            cage.UpdatePolicy(settings.CagePolicy);
             hotkeys = new((System.Windows.Interop.HwndSource)PresentationSource.FromVisual(this),
                 () => { if (IsVisible && WindowState != WindowState.Minimized) Hide(); else Restore(); }, ToggleBridge);
             try { hotkeys.Apply(settings.Hotkeys); }
@@ -143,7 +152,7 @@ public sealed class RelayWindow : Window, IDesktopActions
                 System.Diagnostics.Trace.TraceWarning("YL4002");
             }
             tray = new TrayService(Restore, () => { exiting = true; Close(); }, () => proxy.Status,
-                () => rpc.Store.Current, SendAsync);
+                () => rpc.Store.Current, SendAsync, () => cage.Status, () => rpc.Discovered);
             var data = Path.Combine(dataRoot, "WebView2");
             var environment = await CoreWebView2Environment.CreateAsync(userDataFolder: data);
             if (closing.IsCancellationRequested) return;
@@ -201,6 +210,7 @@ public sealed class RelayWindow : Window, IDesktopActions
         try { await Task.WhenAll(pending.ToArray()); }
         catch (OperationCanceledException) when (closing.IsCancellationRequested) { /* shutdown */ }
         catch (Exception ex) { System.Diagnostics.Trace.TraceError("RPC shutdown: {0}", ex.GetType().Name); }
+        await cage.DisposeAsync();
         try { await proxy.DisposeAsync(); }
         catch (Exception ex) { System.Diagnostics.Trace.TraceError("Bridge stop: {0}", ex.GetType().Name); }
         hotkeys?.Dispose();

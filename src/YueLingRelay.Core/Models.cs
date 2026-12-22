@@ -6,7 +6,7 @@ namespace YueLingRelay.Core;
 
 public enum ProxyProtocol { Direct, Http, Https, Socks5 }
 public enum RouteMode { Direct, Proxy }
-public enum InstallationKind { MsixStore, MsixOffline, Portable, StandaloneExe, CodexCli, Custom }
+public enum InstallationKind { MsixStore, MsixOffline, Portable, StandaloneExe, CodexCli, Custom, ClaudeCli, AntigravityCli, GeminiCli }
 public enum LaunchMode { FollowDefault, CleanLaunch, BridgeDirect, BridgeProxy }
 public enum BindingState { Unbound, Listening, Bound, Degraded, Failed }
 public enum ErrorCode
@@ -26,6 +26,8 @@ public enum ErrorCode
     YL3014 = 3014, // TLS validation
     YL3015 = 3015, // Recursive route
     YL3016 = 3016, // Rejected by rule
+    YL3020 = 3020, // Cage locked
+    YL3021 = 3021, // Launch verification failed
     YL4002 = 4002, // Hotkey unavailable
     YL3999 = 3999  // Unexpected host failure
 }
@@ -67,7 +69,11 @@ public sealed class RouteSnapshotStore
 public sealed record LaunchCapabilities(bool SupportsAliasLaunch, bool SupportsExeLaunch);
 public sealed record AppInstallation(InstallationKind Kind, string Executable, LaunchCapabilities Capabilities,
     string? Version = null, string? PackageFamilyName = null, string? AppUserModelId = null,
-    string? ExecutionAlias = null, string? AliasPath = null);
+    string? ExecutionAlias = null, string? AliasPath = null, AiVendor Vendor = AiVendor.Codex, string? DisplayName = null)
+{
+    public bool IsCli => Kind is InstallationKind.CodexCli or InstallationKind.ClaudeCli
+        or InstallationKind.AntigravityCli or InstallationKind.GeminiCli;
+}
 public sealed record DiscoveryResult(IReadOnlyList<AppInstallation> Installations, bool CliConfigExists, bool LegacyConfigExists);
 public sealed record BridgeStatus(string? Address, int ActiveTunnels, long TotalConnections, string? LastConnection,
     long Generation, string ActiveProfileId, string ActiveProfileName, ProxyProtocol ActiveProtocol,

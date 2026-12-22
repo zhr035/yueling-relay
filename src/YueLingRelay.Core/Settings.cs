@@ -37,6 +37,8 @@ public sealed record RelaySettings(int SchemaVersion, UiPreferences UiPreference
 {
     public RoutingRule[] Rules { get; init; } = [];
     public FailoverGroup[] FailoverGroups { get; init; } = [];
+    public CagePolicy CagePolicy { get; init; } = new();
+    public SubscriptionPlan[] Subscriptions { get; init; } = [];
     public Hotkeys Hotkeys { get; init; } = new();
 
     public RouteSnapshot Snapshot() => Profiles.Single(x => x.Id == ActiveProfileId).ToRoute() with
@@ -58,6 +60,11 @@ public sealed record RelaySettings(int SchemaVersion, UiPreferences UiPreference
             CustomInstallations.Distinct(StringComparer.OrdinalIgnoreCase).Count() != CustomInstallations.Length)
             throw new ArgumentException("Invalid settings");
         foreach (var p in Profiles) p.Validate();
+        if (CagePolicy == null || Subscriptions is not { Length: <= 512 } ||
+            Subscriptions.Any(x => x == null) || Subscriptions.DistinctBy(x => x.Id).Count() != Subscriptions.Length)
+            throw new ArgumentException("Invalid workspace");
+        CagePolicy.Validate();
+        foreach (var plan in Subscriptions) plan.Validate();
         RoutingRule.ValidateAll(this);
     }
 }

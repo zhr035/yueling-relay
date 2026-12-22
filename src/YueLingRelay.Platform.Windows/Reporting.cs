@@ -66,7 +66,7 @@ public sealed class DiagnosticReportExporter(string directory, RedactingLogStore
         var name = $"diagnostic-{DateTime.UtcNow:yyyyMMdd-HHmmss-fffffff}.json";
         var data = new
         {
-            version = "1.0.0", os = Environment.OSVersion.VersionString,
+            version = "2.0.0", os = Environment.OSVersion.VersionString,
             bridge = new { bridge.BindingState, bridge.ActiveProtocol, bridge.ActiveTunnels, bridge.LastErrorCode, bridge.Generation },
             rules = settings.Rules.Length, groups = settings.FailoverGroups.Length,
             installations = scan.Installations.Select(i => new { i.Kind, i.Version, path = InstallationPath(i.Executable) }),
@@ -80,7 +80,7 @@ public sealed class DiagnosticReportExporter(string directory, RedactingLogStore
         var json = new JsonSerializerOptions(JsonSerializerDefaults.Web)
             { WriteIndented = true, Converters = { new JsonStringEnumConverter(), new SafeString() } };
         await File.WriteAllTextAsync(Path.Combine(directory, name), JsonSerializer.Serialize(data, json), ct);
-        var summary = new StringBuilder($"# YueLing Relay 1.0.0 · {data.os}\n\n{bridge.BindingState} · Rules {data.rules} · Groups {data.groups}\n");
+        var summary = new StringBuilder($"# YueLing Relay 2.0.0 · {data.os}\n\n{bridge.BindingState} · Rules {data.rules} · Groups {data.groups}\n");
         foreach (var endpoint in report?.Endpoints ?? [])
         {
             var steps = endpoint.Steps.Where(s => s.State != DiagnosticState.Skipped);

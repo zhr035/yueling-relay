@@ -86,6 +86,8 @@ internal sealed class RoutedConnector(IUpstreamConnector connector, ProfileHealt
 
         async Task<UpstreamConnection> Open(RouteSnapshot route, CancellationToken token)
         {
+            token.ThrowIfCancellationRequested();
+            if (entry.RejectDirect && route.Mode == RouteMode.Direct) throw new ProxyException(ErrorCode.YL3016);
             entry.Selected = route with { Generation = snapshot.Generation };
             var result = await connector.ConnectAsync(entry.Selected, target, listener, token);
             if (target.AbsoluteHeader == null || route.Profile.Protocol == ProxyProtocol.Socks5)
@@ -132,7 +134,7 @@ internal sealed class RoutedConnector(IUpstreamConnector connector, ProfileHealt
                 health.Report(id, last);
             }
         }
-        if (!group.AllowDirectFallback) throw new ProxyException(last ?? skipped ?? ErrorCode.YL3012);
+        if (entry.RejectDirect || !group.AllowDirectFallback) throw new ProxyException(last ?? skipped ?? ErrorCode.YL3012);
         return await Open(Profile.Direct.ToRoute(), ct);
     }
 }

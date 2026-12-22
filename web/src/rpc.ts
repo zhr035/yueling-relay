@@ -42,7 +42,10 @@ export interface Status {
   lastConnection: string | null
 }
 export interface Installation {
-  kind: 'MsixStore' | 'MsixOffline' | 'CodexCli' | 'Portable' | 'StandaloneExe' | 'Custom'
+  kind: 'MsixStore' | 'MsixOffline' | 'CodexCli' | 'ClaudeCli' | 'AntigravityCli' | 'GeminiCli' | 'Portable' | 'StandaloneExe' | 'Custom'
+  vendor: string
+  displayName?: string
+  isCli: boolean
   executable: string
   version?: string
   packageFamilyName?: string
@@ -87,8 +90,31 @@ export type Profile = {
   usernameHint?: string
 }
 export type Draft = Profile & { username?: string; password?: string; clearCredential?: boolean }
+export type Policy = {
+  enabled:boolean; failClosedOnLaunch:boolean; pinExitIp:boolean; pinnedExitIp:string|null
+  tripOnIpDrift:boolean; rejectDirectLeak:boolean; allowedCountries:string[]; blockedCountries:string[]; checkIntervalSeconds:number
+}
+type Identity = {exitIp:string; countryCode?:string; region?:string; organization?:string; asn?:string; checkedAtUtc:string; directLeak:boolean; directIp?:string}
+export type Cage = {
+  state:string; lastTrippedAtUtc?:string; tripReason:string; baseline?:Identity; lastCheck?:Identity; consecutiveFailures:number; totalTrips:number
+  recentEvents:{timestampUtc:string; state:string; reason:string; previousIp?:string; currentIp?:string; countryCode?:string; closedConnections:number}[]
+}
+export type Plan = {
+  id:string; name:string; vendor:string; planTier:string; renewalDate:string; billingCycle:string; cycleDays:number
+  autoRenew:boolean; price:number; currency:string; monthlyTokenBudget:number|null; notes:string
+}
+type Tokens = {input:number; cached:number; cacheWrite:number; output:number; reasoning:number; total:number}
+type Windows = {today:Tokens; fiveHours:Tokens; sevenDays:Tokens; thirtyDays:Tokens}
+export type Rate = {usedPercent:number; windowMinutes:number; resetsAt?:string}
+export type Usage = {
+  scannedAt:string; skipped:number; codex:Windows; claude:Windows
+  rateLimits?:{timestamp:string; planType?:string; primary?:Rate; secondary?:Rate; credits?:{balance?:string; unlimited:boolean; hasCredits:boolean}}
+  models:{model:string; tokens:Tokens; sharePercent:number; estimatedUsd:number}[]
+  activity:{source:string; entries:number; day:number; week:number; month:number}[]
+  subscriptions:{plan:Plan; daysRemaining:number; progressPercent:number; expiryStatus:string}[]
+}
 export type Config = {
-  settings: { rules: Rule[]; failoverGroups: Group[]; hotkeys: Hotkeys; activeProfileId: string; uiPreferences: Prefs; profiles: Profile[]; customInstallations: string[] }
+  settings: { cagePolicy:Policy; subscriptions:Plan[]; rules: Rule[]; failoverGroups: Group[]; hotkeys: Hotkeys; activeProfileId: string; uiPreferences: Prefs; profiles: Profile[]; customInstallations: string[] }
   warning?: { code: string; quarantinePath: string; restoredBackup: boolean }
 }
 export type Legacy = {
@@ -109,6 +135,17 @@ export type Candidate = {
 }
 type Launch = { pid?: number; alreadyRunning: boolean }
 type Methods = {
+  'cage.status':[undefined,Cage]
+  'cage.panicTrip':[undefined,Cage]
+  'cage.verifyNow':[undefined,Cage]
+  'cage.pinCurrent':[undefined,Cage]
+  'cage.resetBreaker':[{acceptNewIp:boolean},Cage]
+  'cage.updatePolicy':[Policy,Config]
+  'usage.scan':[undefined,Usage]
+  'subscriptions.save':[Plan,Config]
+  'subscriptions.delete':[{id:string},Config]
+  'subscriptions.renew':[{id:string},Config]
+  'rules.applyMultiAiPreset':[{targets:{vendor:string; action:string; targetId:string}[]},Config]
   'system.getBootstrap': [undefined, { app: string; hotkeyConflict?: boolean; bridge: Status; config: Config }]
   'discovery.scan': [undefined, Scan]
   'discovery.pickExecutable': [undefined, { path?: string }]
@@ -183,6 +220,9 @@ const mock: Status = { generation: 1, activeProfileId: 'direct', activeProfileNa
   bindingState: 'Unbound', oldGenerationTunnels: 0, bytesSent: 0, bytesReceived: 0, address: null, activeTunnels: 0, totalConnections: 0, lastConnection: null }
 export const initial: Config = {
   settings: {
+    cagePolicy:{ enabled:false, failClosedOnLaunch:true, pinExitIp:true, pinnedExitIp:null, tripOnIpDrift:true,
+      rejectDirectLeak:true, allowedCountries:[], blockedCountries:['CN','HK','MO','RU','KP','IR','BY'], checkIntervalSeconds:30 },
+    subscriptions:[],
     hotkeys: { enabled: false, toggleWindow: 'Ctrl+Alt+Y', toggleBridge: 'Ctrl+Alt+Shift+Y' },
     rules: [], failoverGroups: [],
     activeProfileId: 'direct',
@@ -198,6 +238,7 @@ export const initial: Config = {
 }
 const config = structuredClone(initial)
 const custom = 'C:\\path\\to\\Portable.exe'
+const simulated:Cage = {state:'Disabled',tripReason:'None',totalTrips:0,consecutiveFailures:0,recentEvents:[]}
 function simulate(method: Method, params: unknown) {
   const s = config.settings
   function sync() {
@@ -208,6 +249,29 @@ function simulate(method: Method, params: unknown) {
   }
   const p = params as Draft & Prefs & { enabled: boolean; path: string }
   switch (method) {
+    case 'cage.status': return simulated
+    case 'cage.panicTrip':
+      simulated.state='Tripped'
+      simulated.tripReason='ManualLock'
+      return simulated
+    case 'cage.resetBreaker':
+    case 'cage.verifyNow':
+    case 'cage.pinCurrent':
+      simulated.state=s.cagePolicy.enabled?'Clear':'Disabled'
+      simulated.tripReason='None'
+      return simulated
+    case 'cage.updatePolicy': s.cagePolicy=params as Policy; break
+    case 'subscriptions.save':
+    case 'subscriptions.delete':
+      s.subscriptions=s.subscriptions.filter(x=>x.id!==p.id)
+      if(method==='subscriptions.save') s.subscriptions.push(params as Plan)
+      break
+    case 'usage.scan': {
+      const token={input:0,output:0,cached:0,cacheWrite:0,reasoning:0,total:0}
+      const usage={today:token,sevenDays:token,thirtyDays:token,fiveHours:token}
+      return {scannedAt:new Date().toISOString(),skipped:0,codex:usage,claude:usage,models:[],activity:[],
+        subscriptions:s.subscriptions.map(plan=>({plan,daysRemaining:Math.ceil((Date.parse(plan.renewalDate)-Date.now())/86400000),progressPercent:0}))}
+    }
     case 'system.getBootstrap':
       return { app: 'YueLing Relay', bridge: mock, config }
     case 'bridge.toggle':
@@ -308,7 +372,7 @@ function simulate(method: Method, params: unknown) {
       return {
         installations: [
           {
-            kind: 'MsixStore',
+            vendor:'Codex', displayName:'Codex Desktop', isCli:false, kind: 'MsixStore',
             executable: 'app/ChatGPT.exe',
             version: '26.1215.9514.0',
             packageFamilyName: 'OpenAI.Codex_demo',
@@ -317,6 +381,7 @@ function simulate(method: Method, params: unknown) {
           },
           ...[...s.customInstallations, 'C:\\path\\to\\codex.cmd'].map((executable) => ({
             executable,
+            vendor:executable===custom?'Custom':'Codex',isCli:executable!==custom,displayName:executable===custom?'Portable':'Codex CLI',
             kind: executable === custom ? 'Custom' : 'CodexCli',
             capabilities: { supportsExeLaunch: true },
           })),
@@ -347,7 +412,7 @@ export function rpc<M extends Method>(
         pending.delete(requestId)
         reject(new Error('YL3004'))
       },
-      method === 'discovery.pickExecutable' ? 181000 : method === 'diagnostics.run' ? 61000 : 16000,
+      method === 'discovery.pickExecutable' ? 181000 : method.startsWith('launch.') || method.startsWith('cage.') || method === 'usage.scan' ? 111000 : method === 'diagnostics.run' ? 61000 : 16000,
     )
     pending.set(requestId, (reply) => {
       clearTimeout(timer)

@@ -1,0 +1,107 @@
+import { useState } from 'react'
+import { LockKeyhole, ShieldCheck, ShieldAlert, ScanLine } from 'lucide-react'
+import { rpc, type Cage, type Policy } from './rpc'
+import type { PanelProps } from './Rules'
+
+type Text = PanelProps['t']
+export function label(t:Text, code?:string) {
+  const names:Record<string,string> = {Disabled:'已关闭',Armed:'待核验',Verifying:'核验中',Clear:'核验通过',Tripped:'已熔断',
+    None:'通过',IpDrift:'出口 IP 漂移',GeoViolation:'地区受限',DirectLeak:'裸连风险',ProxyDropped:'出口探测失败',
+    AuthFailed:'代理认证失败',ManualLock:'手动锁定'}
+  return code ? t(names[code]??code,code) : '—'
+}
+type Controls = {cage?:Cage; setCage:(s:Cage)=>void; panic:()=>void}
+export function LockBanner({cage,setCage,t,run}: PanelProps & Controls) {
+  if(cage?.state!=='Tripped') return null
+  const event=cage.recentEvents.find(x=>x.state==='Tripped' && x.reason===cage.tripReason && x.timestampUtc===cage.lastTrippedAtUtc)
+    ?? cage.recentEvents.find(x=>x.closedConnections>0) ?? cage.recentEvents[0]
+  return <div role="alert" className="lockBanner row">
+    <strong>YL3020 · {label(t,cage.tripReason)}</strong>
+    <span>{event?.previousIp??'—'} → {event?.currentIp??'—'} {event?.countryCode} · {t('已切断','Closed')} {event?.closedConnections??0}</span>
+    <button onClick={()=>run(async()=>setCage(await rpc('cage.resetBreaker',{acceptNewIp:false})))}>
+      <ShieldCheck/>{t('复检出口并解锁','Verify and unlock')}</button>
+  </div>
+}
+
+export function Guard({cage,setCage,panic,config,run,t,update,say}:PanelProps & Controls) {
+  const [policy,set]=useState(config.settings.cagePolicy)
+  const [accept,allow]=useState(false)
+  const last=cage?.lastCheck
+  const locked=cage?.state==='Tripped'
+  const guardian=config.settings.uiPreferences.personaMode==='Guardian'
+  const checks = {
+    enabled:t('启用结界','Enable Cage'),failClosedOnLaunch:t('启动前先检后放','Verify before launch'),
+    pinExitIp:t('锁定出口 IP','Pin exit IP'),tripOnIpDrift:t('IP 漂移熔断','Trip on drift'),
+    rejectDirectLeak:t('防裸连 · 禁止直连回退','Prevent leaks and direct fallback')
+  }
+  const patch=(p:Partial<Policy>)=>set({...policy,...p})
+  const verify=(pin:boolean)=>run(async()=>{
+    setCage(await (pin?rpc('cage.pinCurrent'):rpc('cage.verifyNow')))
+    say(pin?t('已核验并锁定本次运行基线','Verified and pinned for this run'):t('出口核验通过','Exit verified'))
+  })
+  return <>
+    <div className="row"><h1>{t('结界守卫','Cage Guard')}</h1>
+      <button className="danger" type="button" onClick={panic}><ShieldAlert/>{t('紧急熔断','Lock now')}</button></div>
+    <section className="card stack compact">
+      <div className="row"><h2><ShieldCheck/>{label(t,cage?.state)}</h2>
+        <span className="tag">{last?.checkedAtUtc?new Date(last.checkedAtUtc).toLocaleString():t('未检测','Not checked')}</span></div>
+      <div className="readings">
+        <div>IP<b>{last?.exitIp??'—'}</b>{last?.countryCode} {last?.region}</div>
+        <div>ASN<b>{last?.asn??'—'}</b>{last?.organization}</div>
+        <div>{t('直连对照','Direct comparison')}<b>{last?.directIp??'—'}</b>
+          {last?.directLeak?t('裸连风险','Leak risk'):last?.directIp?t('IP 不同','Different IP'):t('未检测','Not checked')}</div>
+      </div>
+      <p>{guardian?t('我只守护经过代理桥的连接。','I guard connections through this bridge only.'):t('范围仅限代理桥。','Scope limited to bridge traffic.')}
+        {t(' 探测会访问第三方 IP 服务，防裸连会额外直连对照。轮询间隙可能发生漂移。',' Checks contact external IP services. Leak checks also connect directly. Drift can occur between checks.')}</p>
+      <div className="actions">
+        <button className="primary" disabled={locked} onClick={()=>verify(false)}><ScanLine/>{t('立即巡检','Verify now')}</button>
+        <button disabled={locked} onClick={()=>verify(true)}><LockKeyhole/>{t('锁定当前出口为基线','Pin current exit')}</button>
+        <small>{t('基线','Baseline')} · {cage?.baseline?.exitIp??'—'}</small>
+      </div>
+    </section>
+    {locked && <section className="card stack compact">
+      <h2>{t('恢复受管连接','Restore managed traffic')}</h2>
+      <label className="actions"><input type="checkbox" checked={accept} onChange={e=>allow(e.target.checked)}/>
+        {t('接受新的自动基线，仍须符合固定 IP、地区和防裸连策略','Accept new automatic baselines. Fixed IP, region and leak checks still apply.')}</label>
+      <button onClick={()=>run(async()=>setCage(await rpc('cage.resetBreaker',{acceptNewIp:accept})))}>
+        {t('复检出口并解锁','Verify and unlock')}</button>
+    </section>}
+    <form className="card stack" onSubmit={e=>{
+      e.preventDefault()
+      const form=new FormData(e.currentTarget)
+      const codes=(key:string)=>String(form.get(key)).toUpperCase().split(/[\s,，]+/).filter(Boolean)
+      void run(async()=>{
+        const result=await rpc('cage.updatePolicy',{...policy,allowedCountries:codes('allow'),blockedCountries:codes('block')})
+        update(result)
+        set(result.settings.cagePolicy)
+        setCage(await rpc('cage.status'))
+        say(t('结界策略已保存','Cage policy saved'))
+      })
+    }}>
+      <h2>{t('出口策略','Exit policy')}</h2>
+      <div className="fields">{(Object.keys(checks) as (keyof typeof checks)[]).map(key=>
+        <label className="checkline" key={key}><input type="checkbox" checked={policy[key]} onChange={e=>patch({[key]:e.target.checked})}/>{checks[key]}</label>)}</div>
+      <div className="fields">
+        <label>{t('固定 IP · 留空按节点自动锁定','Fixed IP · blank for per-node pinning')}
+          <input value={policy.pinnedExitIp??''} onChange={e=>patch({pinnedExitIp:e.target.value.trim()||null})}/></label>
+        <label>{t('巡检间隔 · 秒','Interval · seconds')}<input type="number" min="10" max="300" required value={policy.checkIntervalSeconds}
+          onChange={e=>patch({checkIntervalSeconds:Number(e.target.value)})}/></label>
+        <label>{t('允许地区 · 留空不限','Allowed · blank for all')}<input name="allow" placeholder="US, JP, SG, TW" defaultValue={policy.allowedCountries.join(', ')}/></label>
+        <label>{t('禁止地区 · 优先拦截','Blocked · takes priority')}<input name="block" defaultValue={policy.blockedCountries.join(', ')}/></label>
+      </div>
+      <p>{t('启用或保存已启用的策略、变更路由会关闭旧隧道，待出口核验通过后再放行。','Enabling or saving an active policy and changing routes close old tunnels until exits are verified.')}</p>
+      <div className="actions">{policy.allowedCountries.map(code=><span className="good tag" key={'a'+code}>+ {code}</span>)}
+        {policy.blockedCountries.map(code=><span className="tag urgent" key={'b'+code}>− {code}</span>)}</div>
+      <button className="primary">{t('保存策略','Save policy')}</button>
+    </form>
+    <section className="card stack compact">
+      <h2>{t('巡检记录','Audit timeline')} · {t('连续失败','Failures')} {cage?.consecutiveFailures??0} · {t('熔断','Trips')} {cage?.totalTrips??0}</h2>
+      {!cage?.recentEvents.length && <p>{t('暂无记录','No checks yet')}</p>}
+      {cage?.recentEvents.map((ev,i)=><div className="row line" key={i}>
+        <small>{new Date(ev.timestampUtc).toLocaleString()}</small>
+        <b className={ev.reason==='None'?'good':'warn'}>{label(t,ev.reason)}</b>
+        <span>{ev.previousIp??'—'} → {ev.currentIp??'—'} {ev.countryCode} · {t('切断','Closed')} {ev.closedConnections}</span>
+      </div>)}
+    </section>
+  </>
+}
