@@ -2,7 +2,7 @@
 
 [升级与回滚 / Upgrade & Rollback](#upgrade) · [操作指南 / User guide](docs/USER-GUIDE.md) · [安全策略 / Security](SECURITY.md)
 
-## 未发布 / Unreleased
+## v2.2.0
 
 | 类别 / Category | 中文 | English |
 | --- | --- | --- |
