@@ -5,7 +5,6 @@ import {
   Stethoscope,
   ListTree,
   ArrowRight,
-  Boxes,
   Check,
   CircleDot,
   Copy,
@@ -13,19 +12,14 @@ import {
   FileSearch,
   FolderOpen,
   Globe2,
-  Layers,
-  LayoutDashboard,
   Monitor,
   MoonStar,
-  Network,
   Pencil,
   Plus,
   Power,
   Radio,
   RefreshCw,
-  Rocket,
   ScanLine,
-  Settings2,
   ShieldCheck,
   Sparkles,
   Sun,
@@ -34,8 +28,6 @@ import {
   X,
   PanelBottomClose,
   Cable,
-  Orbit,
-  Waypoints,
 } from 'lucide-react'
 import {
   initial,
@@ -66,7 +58,10 @@ import type { Cage, Usage } from './rpc'
 import { Channels, ProtectionBadge, Totals, globalLevel, reason } from './Channels'
 import type { Channel, Scope } from './rpc'
 import { Onboarding } from './Onboarding'
-import { Maintenance } from './Maintenance'
+import { Navigation, labels, launchModes } from './Navigation'
+import { Purity, Grade } from './Purity'
+import type { IpPurityReport, UpdateCheckResult } from './rpc'
+import { Maintenance, UpdateCard, updateError, useDownload } from './Maintenance'
 import './style.css'
 
 const file = (path: string) => path.split(/[\\/]/).pop()
@@ -81,7 +76,70 @@ const blank = (): Profile => ({
   authType: 'None',
   dnsMode: 'Remote',
 })
-function Console() {
+export function Console({ startConfig = initial }: { startConfig?: typeof initial }) {
+  const [release, checked] = useState<UpdateCheckResult | null>(null)
+  const [dismissed, dismiss] = useState('')
+  const [jump, setJump] = useState(0)
+  const latest = release?.hasUpdate && !release.error ? release.latestVersion : null
+  function updates() {
+    navigate(5)
+    setJump((x) => x + 1)
+  }
+  useEffect(() => {
+    if (jump) document.getElementById('updates')?.scrollIntoView({ block: 'start' })
+  }, [jump])
+  const [reports, setReports] = useState<IpPurityReport[]>([])
+  function setPurity(report: IpPurityReport) {
+    setReports((prev) =>
+      [
+        report,
+        ...prev.filter((old) => old.profileId !== report.profileId || old.appKey !== report.appKey),
+      ].slice(0, 32),
+    )
+  }
+  const [checking, setChecking] = useState(false)
+  const purityRequest = useRef(0)
+  function resetPurity() {
+    purityRequest.current++
+    setChecking(false)
+    setReports([])
+  }
+  async function checkPurity(target: { appKey?: string; profileId?: string }) {
+    const id = ++purityRequest.current
+    setChecking(true)
+    fail('')
+    try {
+      const report = await rpc('purity.check', target)
+      if (id === purityRequest.current) setPurity(report)
+    } catch (e) {
+      if (id === purityRequest.current) fail((e as Error).message)
+    } finally {
+      if (id === purityRequest.current) setChecking(false)
+    }
+  }
+
+  const [awaitStartup, watchStartup] = useState(false)
+  useEffect(() => {
+    if (!awaitStartup || release) return
+    let disposed = false,
+      timer: number
+    const deadline = Date.now() + 35000
+    async function poll() {
+      try {
+        const { update } = await rpc('system.getBootstrap')
+        if (disposed) return
+        if (update) checked(update)
+        else if (Date.now() < deadline) timer = window.setTimeout(poll, 2000)
+      } catch (e) {
+        if (!disposed) fail((e as Error).message)
+      }
+    }
+    timer = window.setTimeout(poll, 1500)
+    return () => {
+      disposed = true
+      clearTimeout(timer)
+    }
+  }, [awaitStartup, release])
   const [version, setVersion] = useState('')
   const [wizard, showWizard] = useState(false)
   const [channels, setChannels] = useState<Channel[]>([])
@@ -130,7 +188,8 @@ function Console() {
   const [hit, setHit] = useState('')
   const [report, diagnose] = useState<Report>()
   const [page, go] = useState(0)
-  const [config, update] = useState(initial)
+  const transfer = useDownload(page === 5)
+  const [config, update] = useState(startConfig)
   const [status, setStatus] = useState<Status>()
   const [scan, setScan] = useState<Scan>()
   const [env, setEnv] = useState<Snapshot>()
@@ -141,7 +200,7 @@ function Console() {
   const [busy, setBusy] = useState(false)
   const [error, fail] = useState('')
   const [notice, say] = useState('')
-  const [mode, setMode] = useState<Mode>('BridgeDirect')
+  const [mode, setMode] = useState<Mode>('BridgeProxy')
   const [directory, setDirectory] = useState('')
   const baseline = useRef<Snapshot | undefined>(undefined)
   const generation = useRef(0)
@@ -170,27 +229,27 @@ function Console() {
   }
   const phase = split
     ? t('按规则选择出口，未命中使用当前节点。', 'Rules apply first. Unmatched traffic uses the active profile.')
-    : t('代理故障时连接会失败，不会自动转为直连。', 'Upstream failures stop the connection. No direct fallback.')
+    : t(
+        '代理故障时连接会失败，不会自动转为直连。',
+        'Upstream failures stop the connection. No direct fallback.',
+      )
   const binding =
     status &&
     {
       Unbound: t('未启动', 'Stopped'),
-      Listening: t('监听中', 'Listening'),
-      Bound: t('已绑定', 'Bound') + ' · ' + status.activeTunnels + t(' 条隧道', ' tunnels'),
-      Degraded: t('上游异常', 'Upstream error'),
+      Listening: t('待命就绪', 'Ready'),
+      Bound: t('正在转发', 'Forwarding') + ' · ' + status.activeTunnels + t(' 条连接', ' tunnels'),
+      Degraded: t('代理异常', 'Proxy error'),
       Failed: t('启动失败', 'Start failed'),
     }[status.bindingState]
-  useEffect(
-    () => setMode(!config.settings.cagePolicy.enabled && direct && !split ? 'BridgeDirect' : 'BridgeProxy'),
-    [activeProfileId, split, config.settings.cagePolicy.enabled],
-  )
+  useEffect(() => setMode('BridgeProxy'), [activeProfileId, split, config.settings.cagePolicy.enabled])
   const errors: Record<string, string> = {
     YL3020: t(
-      '结界熔断或出口尚未放行，请检查巡检记录。',
-      'Cage locked or exit pending. Check the audit timeline.',
+      '连接已被拦下，请到结界防封锁查看原因并重新验证。',
+      'Connections paused. Open Cage Guard to review and recheck.',
     ),
     YL3021: t(
-      '出口未通过核验，请检查守卫策略和出口状态。',
+      '出口未通过验证。请检查节点、IP 和允许的地区。',
       'Exit verification failed. Check the guard policy and route.',
     ),
     YL1001: t(
@@ -200,16 +259,20 @@ function Console() {
     YL3002: t('不支持该协议', 'Unsupported protocol'),
     YL3010: t('HTTP 407 认证失败', 'HTTP 407 authentication failed'),
     YL3011: t('SOCKS5 认证失败', 'SOCKS5 authentication failed'),
-    YL3012: t('上游不可达或协议失败', 'Upstream unreachable or protocol failed'),
+    YL3012: t('连不上代理，请核对协议和端口。', 'Cannot connect. Check the proxy protocol and port.'),
     YL3013: t('缺少凭据', 'Missing credentials'),
     YL3014: t('TLS 证书验证失败', 'TLS certificate rejected'),
     YL3016: t('分流规则已拒绝连接', 'Connection rejected by rule'),
-    YL4002: t('全局快捷键冲突，请释放占用后重试。', 'Global shortcut unavailable. Free the shortcut and retry.'),
+    YL4002: t(
+      '全局快捷键冲突，请释放占用后重试。',
+      'Global shortcut unavailable. Free the shortcut and retry.',
+    ),
     YL3015: t('已阻止代理回环', 'Proxy loop blocked'),
-    YL3003: t('未找到可用入口，请检查应用管理。', 'No usable entry. Check Apps.'),
-    YL3004: t('操作超时', 'Operation timed out'),
+    YL3003: t('找不到启动入口，请到应用独立通道重新扫描。', 'Rescan in App channels to find a launch target.'),
+    YL3004: t('操作超时，请检查网络后重试。', 'Timed out. Check your network and try again.'),
+    YL4104: updateError('YL4104', t),
     YL4101: t('无法读取或解析', 'Unable to read or parse'),
-    YL4102: t('已剔除凭据', 'Credentials removed'),
+    YL4102: t('备份或路径未通过安全检查，请核对文件来源。', 'Unsafe backup or path. Check the file source.'),
     YL4103: t('忽略无效路径', 'Invalid path skipped'),
   }
   async function run(action: () => Promise<void>) {
@@ -241,8 +304,12 @@ function Console() {
   useEffect(() => {
     void run(async () => {
       const init = await rpc('system.getBootstrap')
+      checked(init.update)
+      watchStartup(!init.update && init.config.settings.updatePreferences.autoCheckOnStartup)
       update(init.config)
       setVersion(init.version)
+      if (preview && init.config.settings.profiles.length > 1)
+        void checkPurity({ profileId: init.config.settings.activeProfileId })
       showWizard(
         !init.config.settings.uiPreferences.onboardingCompleted && init.config.settings.profiles.length === 1,
       )
@@ -267,7 +334,7 @@ function Console() {
         const guard = await rpc('cage.status')
         if (!disposed) setCage(guard)
         const s = await rpc('bridge.status')
-        if (!disposed && [0, 2, 3, 7, 8].includes(page)) await loadChannels()
+        if (!disposed && [0, 1, 2, 3, 7, 8].includes(page)) await loadChannels()
         if (page === 1) {
           const h = await rpc('failover.health')
           if (!disposed) track(h)
@@ -302,7 +369,7 @@ function Console() {
     }
   }, [status?.generation, page, busy])
   useEffect(() => {
-    if (page !== 9) return
+    if (page !== 9 && page !== 0) return
     const timer = setInterval(() => {
       void refreshUsage().catch((e) => fail(e.message))
     }, 60000)
@@ -336,7 +403,10 @@ function Console() {
     edit(undefined)
     document.querySelector('main')?.scrollTo(0, 0)
     if (i === 9) void refreshUsage().catch((e) => fail(e.message))
-    if (i === 1) void run(async () => track(await rpc('failover.health')))
+    if (i === 1)
+      void rpc('failover.health')
+        .then(track)
+        .catch((e) => fail(e.message))
     if (i === 4) void run(inspect)
     if (i === 3) void run(discover)
   }
@@ -349,11 +419,16 @@ function Console() {
       await reload()
       say(
         result.bridge.activeProfileName +
-          ' · Gen #' +
-          result.switchResult.generation +
           ' · ' +
-          t('剩余旧连接 ', 'Old tunnels remaining ') +
-          result.switchResult.remainingOldConnections,
+          t(
+            '当前第 ' + result.switchResult.generation + ' 批路由',
+            'Route batch ' + result.switchResult.generation,
+          ) +
+          ' · ' +
+          t(
+            result.switchResult.remainingOldConnections + ' 条旧连接还在用上一个节点',
+            result.switchResult.remainingOldConnections + ' connections still use the previous node',
+          ),
       )
     })
   }
@@ -367,6 +442,7 @@ function Console() {
   function save({ hasCredential, usernameHint, ...p }: Draft) {
     void run(async () => {
       update(await rpc('profiles.save', p))
+      resetPurity()
       setStatus(await rpc('bridge.status'))
       edit(undefined)
       setTests({})
@@ -394,7 +470,7 @@ function Console() {
         )
       } else
         say(
-          t('已启动进程', 'Process started') +
+          t('已启动', 'Process started') +
             (result.pid ? ' · PID ' + result.pid : '') +
             ' · ' +
             reason(t, result.protectionReason),
@@ -409,50 +485,10 @@ function Console() {
       await reload()
       ++generation.current
     })
-  const nav = [
-    t('概览', 'Overview'),
-    t('代理节点', 'Profiles'),
-    t('连接监控', 'Connections'),
-    t('应用与通道', 'App channels'),
-    t('环境守护', 'Environment'),
-    t('设置', 'Settings'),
-    t('分流规则', 'Rules'),
-    t('网络医生', 'Diagnostics'),
-    t('结界守卫', 'Cage Guard'),
-    t('用量与订阅', 'Usage & Plans'),
-  ]
-  const icons = [
-    LayoutDashboard,
-    Waypoints,
-    Activity,
-    Boxes,
-    ShieldCheck,
-    Settings2,
-    ListTree,
-    Stethoscope,
-    ShieldCheck,
-    Layers,
-  ]
+  const nav = labels(t)
   const themes = { Dark: t('深色月夜', 'Dark'), Light: t('浅色月银', 'Light'), System: t('跟随系统', 'System') }
   const personas = { Guardian: t('月玲守护语', 'Guardian'), Professional: t('专业模式', 'Professional') }
-  const modes = {
-    BridgeDirect: t('桥接直连', 'Direct bridge'),
-    BridgeProxy: t('桥接代理', 'Proxy bridge') + ' · ' + t('全局', 'Global') + ' ' + active,
-    CleanLaunch: t('清理启动', 'Clean launch'),
-    FollowDefault: t('跟随默认', 'Inherit defaults'),
-  }
-  const descriptions = {
-    BridgeDirect: t(
-      '将共享桥切到直连，影响所有经桥新建的连接。',
-      'Sets the shared bridge to Direct for all new connections.',
-    ),
-    BridgeProxy:
-      direct && !split
-        ? t('当前节点为直连，流量将通过本地桥直连。', 'Direct profile selected. The bridge will connect directly.')
-        : phase,
-    CleanLaunch: t('移除子进程的四个代理变量。', 'Removes all four proxy variables from the child.'),
-    FollowDefault: t('新进程继承当前环境。', 'The new process inherits the current environment.'),
-  }
+  const modes = launchModes(t)
   const selector = (
     <>
       <select
@@ -462,25 +498,30 @@ function Console() {
       >
         {Object.entries(modes).map(([v, label]) => (
           <option value={v} key={v} disabled={config.settings.cagePolicy.enabled && v !== 'BridgeProxy'}>
-            {label}
+            {label[0]}
           </option>
         ))}
       </select>
       <p>
-        {mode.startsWith('Bridge') && channels.some((c) => c.isolated)
-          ? t(
-              '独立通道使用各自生效的出口。以下说明仅适用于共享桥。',
-              'Isolated channels use their own routes. The following applies to the shared bridge only.',
-            ) + ' '
-          : ''}
-        {descriptions[mode]}
+        {modes[mode][1]}
+        {mode === 'BridgeProxy' && direct && !split && (
+          <strong className="warn">
+            {' '}
+            · {t('当前选择了直连，未使用代理。', 'Direct selected. No proxy in use.')}
+          </strong>
+        )}
+        {mode === 'BridgeDirect' &&
+          t('。共享通道的新连接也会直连。', ' New connections on the shared channel also go direct.')}
+        {mode.startsWith('Bridge') &&
+          channels.some((c) => c.isolated) &&
+          t(' · 专用通道按各自节点启动。', ' · Dedicated channels use their own nodes.')}
       </p>
     </>
   )
   const state = status
     ? online
-      ? t('代理桥运行中', 'Bridge online')
-      : t('代理桥已停止', 'Bridge stopped')
+      ? t('本地代理运行中', 'Bridge online')
+      : t('本地代理已停止', 'Bridge stopped')
     : unknown
   const refresh = (action: () => Promise<void>) => (
     <button onClick={() => run(action)}>
@@ -492,96 +533,170 @@ function Console() {
   const badge = (
     <span className="good tag">
       <ShieldCheck />
-      {t('零污染守护', 'Environment isolated')}
+      {t('不改系统代理', 'Environment isolated')}
     </span>
+  )
+  const recent = reports.find((r) => r.profileId === activeProfileId && !r.appKey)
+  const scanLocal = () => {
+    if (page !== 1) navigate(1)
+    void run(async () => {
+      setLocal(await rpc('profiles.scanLocal'))
+      requestAnimationFrame(() => document.getElementById('localScan')?.scrollIntoView())
+    })
+  }
+  const launchable = scan?.installations.filter(
+    (i) => i.isCli || i.capabilities.supportsAliasLaunch || i.capabilities.supportsExeLaunch,
   )
   const overview = (
     <>
       <section className="hero">
         <Sky />
         <div className="heroText">
-          <div className="eyebrow">
-            <Sparkles />
-            YueLing Relay {version && 'v' + version} · {t('全局桥', 'Global bridge')}{' '}
-            <ProtectionBadge t={t} level={globalLevel(cage, status)} />
-          </div>
           <h1>
-            {guardian ? t('你好，我是月玲', 'Hello, I’m YueLing') : t('月玲灵枢', 'YueLing Relay')}
+            {guardian ? t('你好，我是月玲', 'Hello, I’m YueLing') : nav[0]}
             <span> ✦</span>
           </h1>
           <p>
             {guardian
-              ? !status
-                ? unknown
-                : online
-                  ? t(
-                      '我会跟踪桥接连接的出口，切换节点无需重启。',
-                      'I’ll track your bridge routes as you switch without restarting.',
-                    )
-                  : t(
-                      '我会为新进程准备独立环境，守护你的系统设置。',
-                      'I’ll isolate new processes and keep your system settings intact.',
-                    )
+              ? t(
+                  '选好出口，点一下就能启动。我不会改系统代理。',
+                  'Pick a route and launch. I’ll leave system settings alone.',
+                )
               : t(
-                  '代理环境仅作用于新建子进程，系统设置保持不变。',
-                  'Only child process environments change. System settings remain intact.',
+                  '选择出口后启动工具，系统代理保持不变。',
+                  'Choose a route and launch. System proxy settings stay unchanged.',
                 )}
           </p>
-          <div className="actions route">
-            <button className="glass" onClick={() => navigate(1)}>
-              <Layers />
-              {t('当前出口', 'Route')} · {status?.activeProfileName ?? unknown}
+        </div>
+      </section>
+      <section className="card routeCard">
+        <div className="stack compact">
+          <h2>
+            <span className="step">1</span>
+            {t('选择代理出口', 'Choose a route')}
+            <button className="link" onClick={() => navigate(1)}>
+              {t('管理节点', 'Manage')}
               <ArrowRight />
             </button>
-            <span className={'tag ' + (status?.lastErrorCode ? 'warn' : online ? 'good' : '')}>
-              {binding ?? unknown} {status?.lastErrorCode} · Gen #{status?.generation ?? '—'}
-            </span>
+          </h2>
+          <div className="actions nodeList">
+            {profiles.map((p) => (
+              <button
+                key={p.id}
+                aria-pressed={p.id === activeProfileId}
+                onClick={() => {
+                  if (p.id !== activeProfileId) activate(p.id, 'Graceful')
+                }}
+              >
+                {p.id === activeProfileId && <Check />}
+                {name(p)}
+              </button>
+            ))}
+            {profiles.length === 1 && (
+              <button className="primary" onClick={scanLocal}>
+                <ScanLine />
+                {t('一键扫描本机 Clash / v2rayN', 'Find local Clash / v2rayN')}
+              </button>
+            )}
+          </div>
+          {config.settings.cagePolicy.enabled && (
+            <small>
+              {t(
+                '结界开启时，切换会断开旧连接并重新验证。',
+                'Guard is on. Switching disconnects old sessions and rechecks the exit.',
+              )}
+            </small>
+          )}
+        </div>
+        <div className="stack compact exit">
+          <div className="row">
+            <strong className={online ? 'good' : ''}>
+              {binding ?? unknown} {status?.lastErrorCode}
+            </strong>
+            <button
+              disabled={checking}
+              className="link"
+              onClick={() => {
+                navigate(1)
+                void checkPurity({ profileId: activeProfileId })
+              }}
+            >
+              {checking ? t('检测中…', 'Checking…') : t('测 IP 纯净度', 'Check IP purity')}
+              <ArrowRight />
+            </button>
+          </div>
+          <div className="actions">
+            {recent ? (
+              <>
+                <span>
+                  {recent.exitIp ?? t('检测失败', 'Check failed')} · {recent.countryCode}{' '}
+                  {recent.region ?? recent.city}
+                </span>
+                <Grade report={recent} t={t} />
+              </>
+            ) : cage?.lastCheck && cage.state === 'Clear' ? (
+              <small>
+                {t('最近验证', 'Last verified')} · {cage.lastCheck.exitIp} · {cage.lastCheck.countryCode} ·{' '}
+                {t('纯净度未检测', 'Purity not checked')}
+              </small>
+            ) : (
+              <small>{t('出口 IP · 尚未检测纯净度', 'Exit IP · Purity not checked yet')}</small>
+            )}
           </div>
         </div>
       </section>
-      {channels.length > 0 && <Totals channels={channels} t={t} open={() => navigate(3)} />}
-      <section className="strip row">
-        <div className="grow">
-          <h3>
-            {t('已启用规则', 'Enabled rules')} · {status?.enabledRules ?? '—'}
-          </h3>
-          <p>
-            {t('最近命中', 'Latest match')} · {hit || '—'}
-          </p>
-        </div>
-        <button onClick={() => navigate(6)}>
-          <ListTree />
-          {nav[6]}
-        </button>
-        <button
-          className="primary"
-          onClick={() => {
-            navigate(7)
-            start(activeProfileId)
-          }}
-        >
-          <Stethoscope />
-          {t('一键体检', 'Run checks')}
-        </button>
-      </section>
-      {!!status?.oldGenerationTunnels && (
-        <section className="strip row warn">
-          {status.oldGenerationTunnels} {t('条连接仍使用旧出口', 'tunnels still use the previous route')}
-          <button onClick={() => reconnect('global')}>
-            <RefreshCw />
-            {t('一键重连旧连接', 'Reconnect old tunnels')}
+      <section className="card stack compact">
+        <div className="row">
+          <h2>
+            <span className="step">2</span>
+            {t('点一下启动 AI 工具', 'Launch an AI tool')}
+          </h2>
+          <button className="link" onClick={() => navigate(3)}>
+            {t('单独指定节点', 'Choose per-app routes')}
+            <ArrowRight />
           </button>
-        </section>
-      )}
-      <div className="pair">
-        <section className="card stack">
+        </div>
+        <div className="actions launchMode">{selector}</div>
+        <div className="launchGrid">
+          {launchable?.map((i) => {
+            const c = channels.find((x) => x.appKey.toLowerCase() === i.appKey.toLowerCase())
+            return (
+              <button
+                className="quick"
+                title={i.displayName ?? file(i.executable)}
+                key={i.appKey}
+                disabled={cage?.state === 'Tripped' || c?.cageState === 'Tripped'}
+                onClick={() => launch(i.isCli, i)}
+              >
+                {i.isCli ? <Terminal /> : <Monitor />}
+                <span>
+                  {i.vendor === 'Custom'
+                    ? (i.displayName ?? file(i.executable))
+                    : i.vendor + (i.isCli ? ' CLI' : '')}
+                  <small>{c?.isolated ? c.effectiveProfileName : c ? active : unknown}</small>
+                </span>
+              </button>
+            )
+          })}
+          {!launchable?.length && <button onClick={() => navigate(3)}>{t('发现应用', 'Find apps')}</button>}
+        </div>
+      </section>
+      <div className="snapshot">
+        <h2>
+          <span className="step">3</span>
+          {t('安全与剩余额度', 'Protection & quota')}
+        </h2>
+        <Summary data={usage} t={t} open={() => navigate(9)} />
+        <Totals channels={channels} t={t} open={() => navigate(8)} />
+      </div>
+      <details className="advancedHome">
+        <summary>
+          {t('连接详情与更多工具', 'Connection details & tools')} · {active} ·{' '}
+          <ProtectionBadge t={t} level={globalLevel(cage, status)} />
+        </summary>
+        <div className="stack compact">
           <div className="row">
-            <h2>
-              <span className="tile">
-                <Network />
-              </span>
-              {t('本地代理桥', 'Local bridge')}
-            </h2>
+            <h2>{t('本地代理桥', 'Local bridge')}</h2>
             <button className={online ? 'on power' : 'power'} disabled={!status} onClick={toggle}>
               <Power />
               {online ? t('停止', 'Stop') : t('启动', 'Start')}
@@ -618,42 +733,6 @@ function Console() {
               <b>{status?.totalConnections ?? '—'}</b>
             </div>
           </div>
-        </section>
-        <section className="card stack">
-          <h2>
-            <span className="tile">
-              <Rocket />
-            </span>
-            {t('快捷启动', 'Quick launch')}
-          </h2>
-          {selector}
-          <div className="actions">
-            {scan?.installations
-              .filter((i) => i.isCli || i.capabilities.supportsAliasLaunch || i.capabilities.supportsExeLaunch)
-              .map((i) => {
-                const c = channels.find((x) => x.appKey.toLowerCase() === i.appKey.toLowerCase())
-                return (
-                  <button
-                    className="quick"
-                    key={i.appKey}
-                    disabled={cage?.state === 'Tripped' || c?.cageState === 'Tripped'}
-                    onClick={() => launch(i.isCli, i)}
-                  >
-                    {i.isCli ? <Terminal /> : <Monitor />}
-                    <span>
-                      {i.displayName ?? file(i.executable)}
-                      <small>
-                        {c?.isolated ? c.effectiveProfileName : c ? t('共享桥', 'Shared bridge') : unknown}
-                      </small>
-                    </span>
-                    <ProtectionBadge t={t} level={c?.protection} />
-                  </button>
-                )
-              })}
-            {!scan?.installations.length && (
-              <button onClick={() => navigate(3)}>{t('发现应用', 'Find apps')}</button>
-            )}
-          </div>
           <details>
             <summary>{t('CLI 工作目录', 'CLI working directory')}</summary>
             <input
@@ -662,27 +741,68 @@ function Console() {
               onChange={(e) => setDirectory(e.target.value)}
             />
           </details>
-        </section>
-      </div>
-      <Summary data={usage} t={t} open={() => navigate(9)} />
-      <section className="strip row">
-        {badge}
-        <p>{t('启动与切换不写入 HKCU', 'Launch and switching leave HKCU unchanged')}</p>
-        <button className="link" onClick={() => navigate(4)}>
-          {t('查看环境', 'Inspect')}
-          <ArrowRight />
-        </button>
-      </section>
+          <section className="strip row">
+            <div className="grow">
+              <h3>
+                {t('已启用规则', 'Enabled rules')} · {status?.enabledRules ?? '—'}
+              </h3>
+              <p>
+                {t('最近命中', 'Latest match')} · {hit || '—'}
+              </p>
+            </div>
+            <button onClick={() => navigate(6)}>
+              <ListTree />
+              {nav[6]}
+            </button>
+            <button
+              className="primary"
+              onClick={() => {
+                navigate(7)
+                start(activeProfileId)
+              }}
+            >
+              <Stethoscope />
+              {t('一键体检', 'Run checks')}
+            </button>
+          </section>
+          {!!status?.oldGenerationTunnels && (
+            <section className="strip row warn">
+              {status.oldGenerationTunnels} {t('条连接仍使用旧出口', 'tunnels still use the previous route')}
+              <button onClick={() => reconnect('global')}>
+                <RefreshCw />
+                {t('一键重连旧连接', 'Reconnect old tunnels')}
+              </button>
+            </section>
+          )}
+
+          <div className="actions">
+            {badge}
+            <button className="link" onClick={() => navigate(4)}>
+              {t('查看环境', 'Inspect environment')}
+              <ArrowRight />
+            </button>
+          </div>
+        </div>
+      </details>
     </>
   )
   const nodes = (
     <>
       <div className="row">
         <h1>{nav[1]}</h1>
-        <button className="primary" onClick={() => edit(blank())}>
-          <Plus />
-          {t('新增节点', 'New profile')}
-        </button>
+        <div className="actions">
+          <button onClick={() => document.getElementById('profiles')?.scrollIntoView()}>
+            {t('已保存节点', 'Saved nodes')}
+          </button>
+          <button onClick={scanLocal}>
+            <ScanLine />
+            {t('扫描本机代理', 'Scan local proxies')}
+          </button>
+          <button className="primary" onClick={() => edit(blank())}>
+            <Plus />
+            {t('新增节点', 'New profile')}
+          </button>
+        </div>
       </div>
       {draft && (
         <form
@@ -711,7 +831,9 @@ function Console() {
                   pattern={k === 'port' ? undefined : '[^@]*'}
                   required={k !== 'notes'}
                   value={draft[k]}
-                  onChange={(e) => edit({ ...draft, [k]: k === 'port' ? Number(e.target.value) : e.target.value })}
+                  onChange={(e) =>
+                    edit({ ...draft, [k]: k === 'port' ? Number(e.target.value) : e.target.value })
+                  }
                 />
               </label>
             ))}
@@ -765,8 +887,8 @@ function Console() {
                   value={draft.dnsMode}
                   onChange={(e) => edit({ ...draft, dnsMode: e.target.value as Draft['dnsMode'] })}
                 >
-                  <option value="Remote">Remote DNS</option>
-                  <option value="Local">Local DNS</option>
+                  <option value="Remote">{t('由代理解析域名', 'Remote DNS')}</option>
+                  <option value="Local">{t('由本机解析域名', 'Local DNS')}</option>
                 </select>
               </label>
             )}
@@ -800,7 +922,9 @@ function Console() {
                 type="checkbox"
                 checked={draft.clearCredential || draft.authType === 'None'}
                 disabled={draft.authType === 'None'}
-                onChange={(e) => edit({ ...draft, clearCredential: e.target.checked, username: '', password: '' })}
+                onChange={(e) =>
+                  edit({ ...draft, clearCredential: e.target.checked, username: '', password: '' })
+                }
               />
               {t(
                 '清除已保存的凭据（同一端点留空可保留）',
@@ -834,6 +958,8 @@ function Console() {
           </div>
         </form>
       )}
+      {!draft && <Purity {...panel} reports={reports} check={checkPurity} checking={checking} />}
+      <h2 id="profiles">{t('已保存节点', 'Saved nodes')}</h2>
       {profiles.map((p) => (
         <section key={p.id} className={'card row ' + (p.id === activeProfileId ? 'selected' : '')}>
           <div className="stack compact">
@@ -848,7 +974,7 @@ function Console() {
               {p.id === activeProfileId && (
                 <small className="tag">
                   <Check />
-                  {t('已激活', 'Active')}
+                  {t('使用中', 'Active')}
                 </small>
               )}
             </h2>
@@ -877,9 +1003,11 @@ function Console() {
           <div className="actions">
             {p.id !== activeProfileId && (
               <>
-                <button onClick={() => activate(p.id, 'Graceful')}>{t('切换（平滑）', 'Switch smoothly')}</button>
+                <button onClick={() => activate(p.id, 'Graceful')}>
+                  {t('温和切换（不断对话）', 'Switch gently (keep chats)')}
+                </button>
                 <button onClick={() => activate(p.id, 'ReconnectOld')}>
-                  {t('切换并重连旧连接', 'Switch and reconnect')}
+                  {t('立即生效（重连旧连接）', 'Switch now (reconnect)')}
                 </button>
               </>
             )}
@@ -894,7 +1022,7 @@ function Console() {
                   }
                 >
                   <Activity />
-                  {t('握手测活', 'Handshake')}
+                  {t('测试连接', 'Test connection')}
                 </button>
                 <button
                   title={t('编辑', 'Edit')}
@@ -910,6 +1038,7 @@ function Console() {
                   onClick={() =>
                     run(async () => {
                       update(await rpc('profiles.delete', { id: p.id }))
+                      resetPurity()
                       edit(undefined)
                     })
                   }
@@ -921,7 +1050,7 @@ function Console() {
           </div>
         </section>
       ))}
-      <section className="card stack">
+      <section id="localScan" className="card stack">
         <div className="row">
           <h2>
             <span className="tile">
@@ -929,14 +1058,17 @@ function Console() {
             </span>
             {t('自动扫描本机代理', 'Local proxy scan')}
           </h2>
-          <button className="primary" onClick={() => run(async () => setLocal(await rpc('profiles.scanLocal')))}>
+          <button
+            className="primary"
+            onClick={() => run(async () => setLocal(await rpc('profiles.scanLocal')))}
+          >
             <Radio />
             {local ? t('重新扫描', 'Scan again') : t('开始扫描', 'Scan now')}
           </button>
         </div>
         <p>
           {t(
-            '只测回环端口 TCP 建链，协议和客户端为推测值。',
+            '只检查本机端口。工具名和协议为推测，请核对后导入。',
             'Loopback TCP only. Protocols and clients are estimates.',
           )}
         </p>
@@ -1008,10 +1140,10 @@ function Console() {
         {selector}
         <p>
           {guardian
-            ? t('我只核验受管桥的出口。', 'I check managed bridge exits only.')
-            : t('核验范围仅限受管桥。', 'Checks cover managed bridges only.')}{' '}
+            ? t('我只检查从这里启动的代理连接。', 'I check managed bridge exits only.')
+            : t('只检查由月玲管理的代理连接。', 'Checks cover managed bridges only.')}{' '}
           {t(
-            '核验会访问第三方 IP 服务，防裸连会额外直连对照。',
+            '检查会访问第三方 IP 服务，防裸连还会直连一次做对比。',
             'Checks contact third-party IP services. Leak checks also connect directly.',
           )}
         </p>
@@ -1038,7 +1170,7 @@ function Console() {
         <div className="row">
           <h2>
             <ShieldCheck />
-            {t('代理变量快照', 'Proxy snapshot')}
+            {t('代理环境变量对比', 'Proxy settings comparison')}
           </h2>
           <span className="tag good">{check}</span>
         </div>
@@ -1047,14 +1179,15 @@ function Console() {
             <tr>
               <th>{t('变量', 'Variable')}</th>
               <th>{t('当前进程', 'Process')}</th>
-              <th>HKCU</th>
-              <th>{t('对比首次哈希', 'Baseline hash')}</th>
+              <th>{t('当前用户', 'User')} (HKCU)</th>
+              <th>{t('与首次检查对比', 'Baseline hash')}</th>
             </tr>
           </thead>
           <tbody>
             {env?.process.map((k, i) => {
               const same =
-                baseline.current?.process[i].hash === k.hash && baseline.current?.user[i].hash === env.user[i].hash
+                baseline.current?.process[i].hash === k.hash &&
+                baseline.current?.user[i].hash === env.user[i].hash
               return (
                 <tr key={k.key}>
                   <td>{k.key}</td>
@@ -1107,7 +1240,8 @@ function Console() {
               )}
               {v.warning && (
                 <p className="warn">
-                  {v.warning} · {errors[v.warning]}
+                  {v.warning} ·{' '}
+                  {v.warning === 'YL4102' ? t('已剔除凭据', 'Credentials removed') : errors[v.warning]}
                 </p>
               )}
             </div>
@@ -1139,7 +1273,7 @@ function Console() {
         {label}
         <select value={ui[key]} onChange={(e) => prefs({ [key]: e.target.value })}>
           {Object.entries(options).map(([v, n]) => (
-            <option value={v} key={v} disabled={config.settings.cagePolicy.enabled && v !== 'BridgeProxy'}>
+            <option value={v} key={v}>
               {n}
             </option>
           ))}
@@ -1150,6 +1284,16 @@ function Console() {
   const settings = (
     <>
       <h1>{nav[5]}</h1>
+      <UpdateCard
+        {...panel}
+        transfer={transfer}
+        currentVersion={version}
+        result={release}
+        checked={(result) => {
+          dismiss('')
+          checked(result)
+        }}
+      />
       <section className="card stack compact">
         {choice('theme', t('外观主题', 'Theme'), themes)}
         {choice('language', t('界面语言', 'Language'), { 'zh-CN': '简体中文', 'en-US': 'English' })}
@@ -1220,6 +1364,7 @@ function Console() {
         {...panel}
         reopen={() => showWizard(true)}
         refresh={async () => {
+          resetPurity()
           diagnose(undefined)
           setTests({})
           setLocal(undefined)
@@ -1260,8 +1405,21 @@ function Console() {
           <i />
           {state}
         </span>
+        {latest && dismissed !== latest && (
+          <div className="updateHint">
+            <button className="link" disabled={busy} onClick={updates}>
+              {t('发现新版本 v' + latest + ' · 去更新', 'v' + latest + ' available · Update')}
+            </button>
+            <button aria-label={t('关闭', 'Dismiss')} onClick={() => dismiss(latest)}>
+              <X />
+            </button>
+          </div>
+        )}
         <div className="toolbar">
-          <button disabled={busy} onClick={() => prefs({ personaMode: guardian ? 'Professional' : 'Guardian' })}>
+          <button
+            disabled={busy}
+            onClick={() => prefs({ personaMode: guardian ? 'Professional' : 'Guardian' })}
+          >
             <Sparkles />
             {personas[ui.personaMode]}
           </button>
@@ -1295,29 +1453,13 @@ function Console() {
         </div>
       </header>
       <LockBanner {...panel} {...controls} />
-      <aside>
-        <div className="caption">{t('工作台', 'Workspace')}</div>
-        {[0, 8, 9, 1, 2, 6, 7, 3, 4, 5].map((i) => {
-          const n = nav[i]
-          const Icon = icons[i]
-          return (
-            <button disabled={busy} key={i} className={page === i ? 'current' : ''} onClick={() => navigate(i)}>
-              <Icon />
-              {n}
-            </button>
-          )
-        })}
-        <button className="panic" disabled={cage?.state === 'Tripped'} onClick={panic}>
-          <Power />
-          {t('紧急熔断', 'Lock now')}
-        </button>
-        <div className="foot">
-          <Orbit />
-          {version && 'v' + version}
-        </div>
-      </aside>
+      <Navigation
+        {...{ page, t, busy, panic, navigate, version, latest, updates }}
+        locked={cage?.state === 'Tripped'}
+        updateJump={jump}
+      />
       <main>
-        <fieldset disabled={busy} className="content">
+        <fieldset disabled={busy} className={page === 0 ? 'content home' : 'content'}>
           {preview && (
             <div className="previewBar warn">
               {t(
@@ -1349,7 +1491,9 @@ function Console() {
                     const reply = await rpc('bridge.closeConnection', { id, appKey })
                     setStatus(reply.bridge)
                     say(
-                      reply.closed ? t('连接已断开', 'Disconnected') : t('连接已结束', 'Connection already ended'),
+                      reply.closed
+                        ? t('连接已断开', 'Disconnected')
+                        : t('连接已结束', 'Connection already ended'),
                     )
                   })
                 }
@@ -1367,6 +1511,7 @@ function Console() {
       </main>
       {wizard && (
         <Onboarding
+          onPurity={setPurity}
           {...panel}
           busy={busy}
           error={error && error + ' · ' + (errors[error] ?? t('操作失败', 'Operation failed'))}
@@ -1390,10 +1535,7 @@ function Console() {
       {!wizard && (error || notice) && (
         <div role="status" className={'toast ' + (error ? 'warn' : '')}>
           {error
-            ? error +
-              ' · ' +
-              ((error === 'YL4102' ? t('备份或路径未通过安全检查', 'Unsafe backup or path') : errors[error]) ??
-                t('操作失败，请重试', 'Operation failed. Please retry.'))
+            ? error + ' · ' + (errors[error] ?? t('操作失败，请重试', 'Operation failed. Please retry.'))
             : notice}
           <button
             onClick={() => {
@@ -1408,4 +1550,4 @@ function Console() {
     </div>
   )
 }
-createRoot(document.getElementById('root')!).render(<Console />)
+if (typeof document !== 'undefined') createRoot(document.getElementById('root')!).render(<Console />)

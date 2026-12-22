@@ -1,11 +1,19 @@
 import { useEffect, useState } from 'react'
 import { Archive, History, Download, Upload, RefreshCw, Copy } from 'lucide-react'
-import { rpc, type Backup, type ImportPreview, type VersionInfo, type UpdateResult } from './rpc'
+import {
+  rpc,
+  preview,
+  type Backup,
+  type ImportPreview,
+  type VersionInfo,
+  type UpdateCheckResult,
+  type UpdateDownloadStatus,
+  type ReleasePreferences,
+} from './rpc'
 import type { PanelProps } from './Rules'
 type Props = PanelProps & { refresh: () => Promise<void>; reopen: () => void }
-export function Maintenance({ config, t, run, update, say, refresh, reopen }: Props) {
+export function Maintenance({ config, t, run, update, refresh, reopen }: Props) {
   const [info, version] = useState<VersionInfo>()
-  const [result, checked] = useState<UpdateResult>()
   const [files, list] = useState<Backup[]>()
   const [pending, review] = useState<ImportPreview | null>(null)
   const [note, message] = useState('')
@@ -34,18 +42,6 @@ export function Maintenance({ config, t, run, update, say, refresh, reopen }: Pr
       message(t('已替换配置，回滚快照', 'Settings replaced. Rollback snapshot') + ' · ' + rollback)
       await Promise.all([refresh(), load()])
     })
-  const copy = () =>
-    run(async () => {
-      if (
-        !result ||
-        !/^https:\/\/github\.com\/zhr035\/yueling-relay\/releases(?:\/tag\/[a-zA-Z0-9._-]+)?\/?$/.test(
-          result.releaseUrl,
-        )
-      )
-        throw Error('YL1001')
-      await navigator.clipboard.writeText(result.releaseUrl)
-      say(t('已复制，请在浏览器核对仓库后打开。', 'Copied. Verify the repository in your browser before opening.'))
-    })
   return (
     <>
       <section className="card stack">
@@ -58,8 +54,8 @@ export function Maintenance({ config, t, run, update, say, refresh, reopen }: Pr
             ? t('我会在替换配置前保存快照。', 'I’ll save a snapshot before replacing settings.')
             : t('替换前自动备份。', 'A snapshot is saved before replacement.')}
           {t(
-            ' 备份与回滚快照均不含代理凭据。导入或恢复会覆盖当前配置，可能断开连接，之后需重新输入凭据。',
-            ' Backups and snapshots exclude proxy credentials. Import and restore replace settings and may disconnect tunnels. Re-enter credentials afterwards.',
+            ' 备份和回滚快照不含代理密码或检测 Key。导入或恢复会覆盖当前配置，可能断开连接，之后需重新输入凭据。',
+            ' Backups and snapshots exclude proxy credentials and the IP check key. Import and restore replace settings and may disconnect tunnels. Re-enter credentials afterwards.',
           )}
         </p>
         <div className="actions">
@@ -178,49 +174,7 @@ export function Maintenance({ config, t, run, update, say, refresh, reopen }: Pr
             <History />
             {t('版本与变更日志', 'Version & changelog')} {info && 'v' + info.version}
           </h2>
-          <button
-            onClick={() =>
-              run(async () => {
-                checked(undefined)
-                try {
-                  checked(await rpc('system.checkUpdate'))
-                } catch (e) {
-                  checked({
-                    error: (e as Error).message,
-                    currentVersion: info?.version ?? '',
-                    latestVersion: null,
-                    hasUpdate: false,
-                    releaseUrl: '',
-                    publishedAtUtc: null,
-                    summary: null,
-                  })
-                }
-              })
-            }
-          >
-            <RefreshCw />
-            {t('检查 GitHub 更新', 'Check GitHub releases')}
-          </button>
         </div>
-        {result &&
-          (result.error != null ? (
-            <p className="warn">
-              {t('网络检查失败', 'Update check failed')} · {result.error}
-            </p>
-          ) : result.hasUpdate ? (
-            <div className="scope stack">
-              <h3 className="good">
-                {t('发现新版本', 'Update available')} · v{result.latestVersion}
-              </h3>
-              <p>{result.summary}</p>
-              <button onClick={copy}>
-                <Copy />
-                {t('复制 GitHub 发布地址，在浏览器中打开', 'Copy release URL to open in your browser')}
-              </button>
-            </div>
-          ) : (
-            <p>{t('已是最新版本', 'Up to date')}</p>
-          ))}
         {info && (
           <>
             <p>
@@ -241,5 +195,450 @@ export function Maintenance({ config, t, run, update, say, refresh, reopen }: Pr
         <button onClick={reopen}>{t('重新打开初次启动向导', 'Reopen setup wizard')}</button>
       </section>
     </>
+  )
+}
+
+export function useDownload(visible: boolean) {
+  const [status, setStatus] = useState<UpdateDownloadStatus>()
+  const [pollFailure, setPollFailure] = useState('')
+  const active = !!status && ['Checking', 'Downloading', 'Verifying'].includes(status.stage)
+  useEffect(() => {
+    if (!active && (status || !visible)) return
+    let disposed = false,
+      timer: number
+    async function poll() {
+      try {
+        const next = await rpc('updates.status')
+        if (!disposed) {
+          setStatus(next)
+          setPollFailure('')
+        }
+      } catch (e) {
+        if (!disposed) {
+          setPollFailure((e as Error).message)
+          timer = window.setTimeout(poll, 1500)
+        }
+      }
+    }
+    timer = window.setTimeout(poll, status ? 400 : 0)
+    return () => {
+      disposed = true
+      clearTimeout(timer)
+    }
+  }, [status, active, visible])
+  return { status, setStatus, pollFailure, setPollFailure, active }
+}
+
+type UpdateProps = PanelProps & {
+  transfer: ReturnType<typeof useDownload>
+  currentVersion: string
+  result: UpdateCheckResult | null
+  checked: (r: UpdateCheckResult) => void
+}
+export function updateError(code: string, t: PanelProps['t']) {
+  const messages: Record<string, string> = {
+    YL4104: t(
+      '更新包指纹核验失败或来源不安全，已自动清理，请换线路重试。',
+      'The fingerprint or source failed verification. The download was discarded. Try another route.',
+    ),
+    YL4102: t('更新路径未通过安全检查，请检查下载目录。', 'Unsafe file path. Check the update directory.'),
+    YL3004: t('请求超时，请切换线路重试。', 'Timed out. Try another route.'),
+    YL3012: t('网络连接失败，请切换线路重试。', 'Connection failed. Try another route.'),
+    YL1001: t(
+      '请检查镜像地址，使用公开 HTTPS 前缀，不含账号、参数或片段。',
+      'Use a public HTTPS prefix without credentials, queries or fragments.',
+    ),
+    Timeout: t('检查更新超时，请切换线路重试。', 'Check timed out. Try another route.'),
+    NetworkError: t(
+      '连不上 GitHub，请检查网络或切换线路重试。',
+      'Cannot reach GitHub. Check your network or try another route.',
+    ),
+    InvalidVersion: t('无法识别版本号，请稍后重试。', 'Invalid release version. Try later.'),
+    InvalidResponse: t('无法读取版本信息。', 'Could not read release information.'),
+  }
+  return messages[code] ?? t('检查网络或切换线路重试。', 'Check your network or try another route.')
+}
+export function UpdateCard({
+  config,
+  t,
+  run,
+  update,
+  say,
+  result,
+  checked,
+  currentVersion,
+  transfer,
+}: UpdateProps) {
+  const { status, setStatus, pollFailure, setPollFailure, active } = transfer
+  const saved = config.settings.updatePreferences
+  const [prefs, edit] = useState(saved)
+  const [failure, fail] = useState('')
+  const [checking, setChecking] = useState(false)
+  const [wizard, setWizard] = useState(false)
+  const [cancelling, cancel] = useState(false)
+  const locked = active || checking || status?.stage === 'Launching'
+  const dirty = (Object.keys(saved) as (keyof ReleasePreferences)[]).some((key) => prefs[key] !== saved[key])
+  useEffect(
+    () => edit(saved),
+    [saved.routeMode, saved.mirrorPreset, saved.customMirrorPrefix, saved.autoCheckOnStartup],
+  )
+  const save = (next: ReleasePreferences) => {
+    if (next.mirrorPreset !== 'Custom') next = { ...next, customMirrorPrefix: saved.customMirrorPrefix }
+    edit(next)
+    if (next.mirrorPreset === 'Custom' && !next.customMirrorPrefix?.trim()) return
+    if (next.customMirrorPrefix && !/^https:\/\/[^@?#\s\\]+$/i.test(next.customMirrorPrefix)) {
+      fail('YL1001')
+      return
+    }
+    void run(async () => {
+      fail('')
+      try {
+        update(await rpc('updates.savePreferences', next))
+        say(t('已保存更新偏好', 'Update preferences saved'))
+      } catch (e) {
+        fail((e as Error).message)
+      }
+    })
+  }
+  const check = async () => {
+    setChecking(true)
+    fail('')
+    try {
+      checked(await rpc('updates.check'))
+    } catch (e) {
+      fail((e as Error).message)
+    } finally {
+      setChecking(false)
+    }
+  }
+  const download = (assetKind: 'Installer' | 'Portable') =>
+    run(async () => {
+      fail('')
+      cancel(false)
+      try {
+        setStatus(await rpc('updates.download', { assetKind }))
+        setPollFailure('')
+      } catch (e) {
+        fail((e as Error).message)
+        setStatus(undefined)
+      }
+    })
+  const apply = () =>
+    run(async () => {
+      if (
+        !confirm(
+          (preview ? t('模拟安装 · ', 'Simulated installation · ') : '') +
+            t(
+              '安装将退出月玲灵枢并断开现有连接，请先保存工作。确认继续？',
+              'Installation closes Relay and disconnects current sessions. Save your work first. Continue?',
+            ),
+        )
+      )
+        return
+      try {
+        const res = await rpc('updates.apply', { silent: !wizard })
+        if (preview) say(t('预览模拟完成，未运行安装包。', 'Preview complete. No installer was run.'))
+        else if (!res.launched) fail('YL4104')
+      } catch (e) {
+        fail((e as Error).message)
+      } finally {
+        setStatus(await rpc('updates.status'))
+      }
+    })
+  const mib = (n: number | null) => (n === null ? '—' : (n / 1048576).toFixed(2) + ' MiB')
+  const route = (name: string | null) =>
+    name === 'ProxyBridge'
+      ? t('月玲代理桥', 'Relay proxy')
+      : name === 'DirectGitHub'
+        ? t('GitHub 官方直连', 'GitHub direct')
+        : (name ?? '—')
+  const error =
+    failure ||
+    pollFailure ||
+    result?.error ||
+    (status?.stage === 'Failed' && (status.errorCode || status.error || 'YL3012'))
+  const stages = {
+    Idle: '',
+    Checking: t('正在获取官方指纹…', 'Fetching official checksum…'),
+    Downloading: t('正在下载…', 'Downloading…'),
+    Verifying: t('正在核验 SHA-256 官方指纹…', 'Verifying official SHA-256…'),
+    ReadyToInstall: t('SHA-256 指纹核验通过', 'SHA-256 verified'),
+    Launching: t('正在启动安装程序…', 'Opening installer…'),
+    Failed: t('下载失败', 'Download failed'),
+    Cancelled: t('下载已取消', 'Download cancelled'),
+  }
+  const copy = () =>
+    run(async () => {
+      if (
+        !result ||
+        !/^https:\/\/github\.com\/zhr035\/yueling-relay\/releases(?:\/tag\/[a-zA-Z0-9._-]+)?\/?$/.test(
+          result.releaseUrl,
+        )
+      )
+        throw Error('YL1001')
+      await navigator.clipboard.writeText(result.releaseUrl)
+      say(
+        t(
+          '已复制，请在浏览器核对仓库后打开。',
+          'Copied. Verify the repository in your browser before opening.',
+        ),
+      )
+    })
+
+  return (
+    <section className="card stack lane" id="updates">
+      <div className="row">
+        <h2>
+          <Download />
+          {t('软件更新', 'Software updates')} · v{currentVersion}
+          <span className="tag">
+            {!result
+              ? t('检查后识别安装方式', 'Check to identify installation')
+              : result.isInstalledMode
+                ? t('标准安装版', 'Installed')
+                : t('绿色便携版', 'Portable')}
+          </span>
+        </h2>
+        <button className="primary" disabled={locked || dirty} onClick={check}>
+          <RefreshCw />
+          {checking ? t('正在检查…', 'Checking…') : t('检查新版本', 'Check for updates')}
+        </button>
+      </div>
+      <fieldset className="stack compact" disabled={locked}>
+        <div className="actions">
+          <label>
+            {t('下载线路', 'Download route')}{' '}
+            <select
+              value={prefs.routeMode}
+              onChange={(e) =>
+                save({
+                  ...prefs,
+                  ...(e.target.value === 'DirectGitHub' && {
+                    mirrorPreset: saved.mirrorPreset,
+                    customMirrorPrefix: saved.customMirrorPrefix,
+                  }),
+                  routeMode: e.target.value as ReleasePreferences['routeMode'],
+                })
+              }
+            >
+              <option value="ProxyFirst">
+                {t('经月玲代理桥优先（推荐）', 'Relay proxy first (recommended)')}
+              </option>
+              <option value="DirectGitHub">{t('GitHub 官方直连', 'GitHub direct')}</option>
+              <option value="Mirror">{t('国内镜像加速', 'Regional mirror')}</option>
+            </select>
+          </label>
+          {prefs.routeMode !== 'DirectGitHub' && (
+            <label>
+              {prefs.routeMode === 'Mirror' ? t('镜像源', 'Mirror') : t('备用镜像', 'Fallback mirror')}{' '}
+              <select
+                value={prefs.mirrorPreset}
+                onChange={(e) =>
+                  save({ ...prefs, mirrorPreset: e.target.value as ReleasePreferences['mirrorPreset'] })
+                }
+              >
+                <option value="GhFast">ghfast.top</option>
+                <option value="GhProxy">gh-proxy.com</option>
+                <option value="Custom">{t('自定义镜像', 'Custom mirror')}</option>
+              </select>
+            </label>
+          )}
+        </div>
+        {prefs.routeMode !== 'DirectGitHub' && prefs.mirrorPreset === 'Custom' && (
+          <div className="actions">
+            <input
+              aria-label={t('公开 HTTPS 镜像前缀', 'Public HTTPS mirror prefix')}
+              type="url"
+              placeholder="https://mirror.example/"
+              autoComplete="off"
+              maxLength={128}
+              value={prefs.customMirrorPrefix ?? ''}
+              onChange={(e) => edit({ ...prefs, customMirrorPrefix: e.target.value || null })}
+              onBlur={(e) => {
+                if (
+                  dirty &&
+                  !(
+                    e.relatedTarget instanceof HTMLButtonElement &&
+                    e.currentTarget.parentElement?.contains(e.relatedTarget)
+                  )
+                )
+                  save(prefs)
+              }}
+            />
+            <button disabled={!prefs.customMirrorPrefix || !dirty} onClick={() => save(prefs)}>
+              {t('保存镜像', 'Save mirror')}
+            </button>
+            <button
+              disabled={!dirty}
+              onClick={() => {
+                edit(saved)
+                fail('')
+              }}
+            >
+              {t('放弃修改', 'Discard changes')}
+            </button>
+            <small>
+              {t(
+                '请填公开 HTTPS 前缀，不含账号或参数。',
+                'Use a public HTTPS prefix without credentials or queries.',
+              )}
+            </small>
+          </div>
+        )}
+        <label className="actions">
+          <input
+            type="checkbox"
+            checked={prefs.autoCheckOnStartup}
+            onChange={(e) => save({ ...prefs, autoCheckOnStartup: e.target.checked })}
+          />
+          {t('启动时自动检查新版本', 'Check for updates on startup')}
+          <small>
+            {t(
+              '仅查询最新版本号，绝不自动下载或安装',
+              'Checks only. Never downloads or installs automatically.',
+            )}
+          </small>
+        </label>
+      </fieldset>
+      <small>
+        {t(
+          '所有线路都会对照 GitHub 官方 SHA-256 指纹核验，校验失败绝不运行。',
+          'Every route checks GitHub’s official SHA-256. Failed checks prevent installation.',
+        )}
+      </small>
+      {error && (
+        <p className="warn" role="alert">
+          {error} · {updateError(error, t)}
+        </p>
+      )}
+      {result &&
+        !result.error &&
+        !checking &&
+        (result.hasUpdate ? (
+          <div className="readout stack compact">
+            <div className="row">
+              <h2 className="good">
+                {t('发现新版本', 'Update available')} · v{result.latestVersion}
+              </h2>
+              <button onClick={copy}>
+                <Copy />
+                {t('复制发布地址', 'Copy release URL')}
+              </button>
+            </div>
+            <small>
+              {result.publishedAtUtc && new Date(result.publishedAtUtc).toLocaleDateString()}{' '}
+              {result.installerSizeBytes && ' · ' + mib(result.installerSizeBytes)} ·{' '}
+              {t('检查线路', 'Checked via')} · {route(result.routeUsed)}
+            </small>
+            <p className="releaseNotes">{result.summary}</p>
+            {!result.checksumsDownloadUrl && (
+              <p className="warn">
+                {t('缺少 GitHub 官方指纹，无法安全下载。', 'Official checksums missing. Download unavailable.')}
+              </p>
+            )}
+            {!locked && result.checksumsDownloadUrl && (
+              <div className="actions">
+                {result.installerAssetName && result.installerDownloadUrl && (
+                  <button className="primary" disabled={dirty} onClick={() => download('Installer')}>
+                    {t('一键下载安装包 (.exe)', 'Download installer (.exe)')}
+                  </button>
+                )}
+                {result.portableAssetName && result.portableDownloadUrl && (
+                  <button
+                    className={result.installerAssetName ? '' : 'primary'}
+                    disabled={dirty}
+                    onClick={() => download('Portable')}
+                  >
+                    {t('下载绿色便携包 (.zip)', 'Download portable (.zip)')}
+                  </button>
+                )}
+                {!result.installerAssetName && !result.portableAssetName && (
+                  <p>{t('暂未发布适用的下载包。', 'No compatible downloads published.')}</p>
+                )}
+              </div>
+            )}
+          </div>
+        ) : (
+          <p>
+            {t('已是最新版本', 'Up to date')} · {route(result.routeUsed)}
+          </p>
+        ))}
+      {status && status.stage !== 'Idle' && (
+        <div className="stack compact line">
+          <div className="actions">
+            <strong role="status" className={status.stage === 'ReadyToInstall' ? 'tag good' : ''}>
+              {stages[status.stage]}
+            </strong>
+            {status.targetVersion && 'v' + status.targetVersion} {status.assetName}
+          </div>
+          <small>
+            {t('下载线路', 'Downloaded via')} · {route(status.routeUsed)}　{t('官方指纹来源', 'Checksum via')} ·{' '}
+            {route(status.checksumSource)}
+          </small>
+          {active && (
+            <>
+              <progress
+                aria-label={t('下载进度', 'Download progress')}
+                max={100}
+                value={status.totalBytes ? status.progressPercent : undefined}
+              />
+              <div className="row">
+                <span>
+                  {status.totalBytes ? status.progressPercent.toFixed(1) + '% · ' : ''}
+                  {mib(status.downloadedBytes)} / {mib(status.totalBytes)} · {mib(status.bytesPerSecond)}/s
+                </span>
+                <button
+                  disabled={cancelling}
+                  onClick={() =>
+                    run(async () => {
+                      setStatus(await rpc('updates.cancel'))
+                      cancel(true)
+                    })
+                  }
+                >
+                  {cancelling ? t('正在取消…', 'Cancelling…') : t('取消下载', 'Cancel download')}
+                </button>
+              </div>
+            </>
+          )}
+          {status.stage === 'ReadyToInstall' && status.verifiedSha256 && (
+            <>
+              <code>{status.verifiedSha256.slice(0, 16)}…</code>
+              {status.assetName?.endsWith('.exe') ? (
+                <div className="actions">
+                  <button
+                    disabled={
+                      checking || !!(result?.latestVersion && status.targetVersion !== result.latestVersion)
+                    }
+                    className="primary install"
+                    onClick={apply}
+                  >
+                    {wizard
+                      ? t('启动安装向导', 'Launch installer')
+                      : t('立即安装并重启升级', 'Install and restart now')}
+                  </button>
+                  <label className="actions">
+                    <input type="checkbox" checked={wizard} onChange={(e) => setWizard(e.target.checked)} />
+                    {t('打开安装向导界面', 'Show setup wizard')}
+                  </label>
+                </div>
+              ) : (
+                <button
+                  className="primary"
+                  onClick={() =>
+                    run(async () => {
+                      await rpc('shell.openUpdatesDir')
+                      if (preview) say(t('预览模拟 · 未打开目录', 'Preview · No folder opened'))
+                    })
+                  }
+                >
+                  {t('打开下载目录', 'Open download folder')}
+                </button>
+              )}
+            </>
+          )}
+        </div>
+      )}
+    </section>
   )
 }

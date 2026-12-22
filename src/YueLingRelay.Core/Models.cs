@@ -29,7 +29,8 @@ public enum ErrorCode
     YL3020 = 3020, // Cage locked
     YL3021 = 3021, // Launch verification failed
     YL4002 = 4002, // Hotkey unavailable
-    YL4102 = 4102, // Unsafe backup
+    YL4102 = 4102, // Unsafe file path
+    YL4104 = 4104, // Update integrity or policy violation
     YL3999 = 3999  // Unexpected host failure
 }
 

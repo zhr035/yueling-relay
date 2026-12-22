@@ -170,6 +170,9 @@ internal static class VerifiedFilePath
             catch { handle.Dispose(); throw; }
         }
 
+        public string VerifyFile(FileStream file, string name) =>
+            VerifyHandle(file.SafeFileHandle, Child(name), false);
+
         public void Rename(FileStream source, string sourceName, string targetName, bool replace)
         {
             string target = Child(targetName);
@@ -181,7 +184,7 @@ internal static class VerifiedFilePath
             info[0] = replace ? (byte)1 : (byte)0;
             int length = Encoding.Unicode.GetBytes(target, info.AsSpan(nameOffset));
             BitConverter.TryWriteBytes(info.AsSpan(lengthOffset), length);
-            VerifyHandle(source.SafeFileHandle, Child(sourceName), false);
+            VerifyFile(source, sourceName);
             // FileRenameInfo needs the old destination closed. Keep the parent lease and source.
             if (replace) OpenExisting(targetName)?.Dispose();
             if (!SetFileInformationByHandle(source.SafeFileHandle, FileRenameInfo, info, (uint)info.Length))
@@ -193,6 +196,11 @@ internal static class VerifiedFilePath
             foreach (var handle in handles) handle.Dispose();
         }
     }
+
+    internal static DirectoryLease OpenDirectoryLease(string directory, bool create = false) =>
+        Guard(() => new DirectoryLease(directory, create));
+
+    internal static void DeleteHandle(FileStream file) => DeleteOnClose(file, true);
 
     internal static void DeleteOnClose(FileStream stream, bool delete)
     {

@@ -12,6 +12,8 @@ public sealed record Profile(string Id, string Name, ProxyProtocol Protocol, str
     ProxyAuthType AuthType = ProxyAuthType.None, DnsMode DnsMode = DnsMode.Remote,
     bool HasCredential = false, string? UsernameHint = null)
 {
+    public const string PurityCredentialId = "__yueling_ipapi_key__";
+
     public RouteSnapshot ToRoute() => new(Protocol == ProxyProtocol.Direct ? new(Protocol) : new(Protocol, Host, Port),
         ProfileId: Id, ProfileName: Name, AuthType: AuthType, DnsMode: DnsMode);
 
@@ -20,7 +22,7 @@ public sealed record Profile(string Id, string Name, ProxyProtocol Protocol, str
     public void Validate()
     {
         if (this == Direct) return;
-        if (string.IsNullOrWhiteSpace(Id) || Id.Length > 64 || Id == "direct" ||
+        if (string.IsNullOrWhiteSpace(Id) || Id.Length > 64 || Id == "direct" || Id.Equals(PurityCredentialId, StringComparison.OrdinalIgnoreCase) ||
             !Id.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_') ||
             string.IsNullOrWhiteSpace(Name) || Name.Length > 96 || Notes is not { Length: <= 512 } ||
             Host is not { Length: > 0 and <= 253 } || Host.Contains('@') || Protocol == ProxyProtocol.Direct ||
@@ -55,6 +57,8 @@ public sealed record RelaySettings(int SchemaVersion, UiPreferences UiPreference
     public FailoverGroup[] FailoverGroups { get; init; } = [];
     public CagePolicy CagePolicy { get; init; } = new();
     public SubscriptionPlan[] Subscriptions { get; init; } = [];
+    public bool HasIpPurityApiKey { get; init; }
+    public UpdatePreferences UpdatePreferences { get; init; } = new();
     public Hotkeys Hotkeys { get; init; } = new();
 
     public RouteSnapshot Snapshot() => Profiles.Single(x => x.Id == ActiveProfileId).ToRoute() with
@@ -97,6 +101,8 @@ public sealed record RelaySettings(int SchemaVersion, UiPreferences UiPreference
                 throw new ArgumentException("Invalid channel reference");
             channel.Validate();
         }
+        ArgumentNullException.ThrowIfNull(UpdatePreferences);
+        UpdatePreferences.Validate();
         CagePolicy.Validate();
         foreach (var plan in Subscriptions) plan.Validate();
         RoutingRule.ValidateAll(this);

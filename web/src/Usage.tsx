@@ -6,7 +6,8 @@ import type { PanelProps } from './Rules'
 type Text = PanelProps['t']
 const n = (num: number) => num.toLocaleString()
 function value(t: Text, s: Source | null, total: number) {
-  if (!s || s.availability === 'DirectoryMissing' || s.availability === 'Unavailable') return t('未知', 'Unknown')
+  if (!s || s.availability === 'DirectoryMissing' || s.availability === 'Unavailable')
+    return t('未知', 'Unknown')
   if (s.availability === 'NoRecords') return t('0（近 30 天无记录）', '0 (no records in 30 days)')
   return (s.confidence === 'Estimated' ? '≈ ' : '') + n(total)
 }
@@ -32,8 +33,8 @@ function SourceInfo({ s, t }: { s: Source | null; t: Text }) {
       </span>
       <span className="tag">{confidence[s.confidence]}</span>
       <small>
-        {s.filesScanned} {t('个文件', 'files')} · {s.eventsParsed} {t('条事件', 'events')} · {t('跳过', 'Skipped')}{' '}
-        {s.skippedLines} · {t('最近事件', 'Latest')}{' '}
+        {s.filesScanned} {t('个文件', 'files')} · {s.eventsParsed} {t('条事件', 'events')} ·{' '}
+        {t('跳过', 'Skipped')} {s.skippedLines} · {t('最近事件', 'Latest')}{' '}
         {s.lastEventAtUtc ? new Date(s.lastEventAtUtc).toLocaleString() : t('未知', 'Unknown')}
       </small>
     </div>
@@ -113,69 +114,75 @@ function days(t: Text, d: number) {
   return d < 0 ? t('已过期 ' + -d + ' 天', -d + ' days overdue') : t('剩余 ' + d + ' 天', d + ' days left')
 }
 export function Summary({ data, t, open }: { data?: Usage; t: Text; open: () => void }) {
-  const next = data?.subscriptions
-    .filter((x) => x.daysRemaining >= 0 && !['Paused', 'Expired'].includes(x.lifecycleState))
-    .sort((a, b) => a.daysRemaining - b.daysRemaining)[0]
+  const rate = data?.rateLimits
   return (
-    <div className="readings">
-      <button className="card row" onClick={open}>
-        <ChartNoAxesColumn />
-        {t('今日 Token', 'Tokens today')}
-        <b>
-          {data ? (
-            <>
-              {'Codex · ' + value(t, data.codexStatus, data.codex.today.total)}
-              <br />
-              {'Claude · ' + value(t, data.claudeStatus, data.claude.today.total)}
-            </>
-          ) : (
-            '—'
-          )}
-        </b>
-      </button>
-      <button className="card row" onClick={open}>
-        <CalendarDays />
-        {next?.plan.name ?? t('最近到期', 'Next renewal')}
-        <b className={next && next.daysRemaining <= 7 ? 'urgent' : ''}>
-          {next
-            ? days(t, next.daysRemaining)
-            : !data
-              ? t('未检测', 'Not checked')
-              : data.subscriptions.length
-                ? t('无待到期记录', 'None due')
-                : t('未设置', 'No plans')}
-        </b>
-      </button>
-    </div>
+    <button className="card stack compact batteryCard" onClick={open}>
+      <span className="row">
+        <strong>
+          <ChartNoAxesColumn /> Codex · {t('剩余额度', 'Remaining quota')}
+        </strong>{' '}
+        ↗
+      </span>
+      {rate?.primary && <Meter rate={rate.primary} t={t} mini />}
+      {rate?.secondary && <Meter rate={rate.secondary} t={t} mini />}
+      {!rate?.primary && !rate?.secondary && (
+        <span>{t('尚无额度快照 · 点此查看', 'No quota snapshot · View details')}</span>
+      )}
+      {data && (
+        <small>
+          {t('今日 Token', 'Tokens today')} · {value(t, data.codexStatus, data.codex.today.total)}
+        </small>
+      )}
+    </button>
   )
 }
-function Meter({ rate, t }: { rate: Rate; t: Text }) {
+function duration(seconds: number, t: Text) {
+  const d = Math.floor(seconds / 86400),
+    h = Math.floor(seconds / 3600) % 24,
+    m = Math.floor(seconds / 60) % 60
+  if (d) return t(d + ' 天 ' + h + ' 小时', d + 'd ' + h + 'h')
+  if (h) return t(h + ' 小时 ' + m + ' 分', h + 'h ' + m + 'm')
+  return t((m ? m + ' 分 ' : '') + (seconds % 60) + ' 秒', (m ? m + 'm ' : '') + (seconds % 60) + 's')
+}
+export function Meter({ rate, t, mini = false }: { rate: Rate; t: Text; mini?: boolean }) {
   const [now, tick] = useState(Date.now)
   useEffect(() => {
     const timer = setInterval(() => tick(Date.now()), 1000)
     return () => clearInterval(timer)
   }, [])
-  const s = rate.resetsAt ? Math.max(0, Math.ceil((Date.parse(rate.resetsAt) - now) / 1000)) : null
+  const used = Math.max(0, Math.min(100, rate.usedPercent))
+  const remaining = Math.max(0, Math.round((100 - used) * 10) / 10)
+  const mins = rate.windowMinutes
+  const windowName =
+    mins % 1440 === 0
+      ? mins / 1440 + t(' 天', 'd')
+      : mins % 60 === 0
+        ? mins / 60 + t(' 小时', 'h')
+        : mins + t(' 分', 'm')
+  const seconds = rate.resetsAt ? Math.max(0, Math.ceil((Date.parse(rate.resetsAt) - now) / 1000)) : null
+  const title = windowName + t('额度 · 剩余 ' + remaining + '%', ' quota · ' + remaining + '% remaining')
+  const reset =
+    seconds === null || !Number.isFinite(seconds)
+      ? t('重置时间未知', 'Reset time unknown')
+      : seconds === 0
+        ? t('已到重置时间，等待新快照', 'Reset due, awaiting new data')
+        : t('约 ' + duration(seconds, t) + '后重置', 'Resets in ' + duration(seconds, t))
   return (
-    <div>
-      <div className="row">
-        <strong>
-          {rate.windowMinutes % 1440 === 0 ? rate.windowMinutes / 1440 + 'd' : rate.windowMinutes / 60 + 'h'} ·{' '}
-          {rate.usedPercent}%
-        </strong>
-        <small>
-          {t('重置', 'Reset')} ·{' '}
-          {s === null
-            ? '—'
-            : s === 0
-              ? t('窗口已结束，等待新快照', 'Window ended, awaiting snapshot')
-              : [Math.floor(s / 3600), Math.floor(s / 60) % 60, s % 60]
-                  .map((x) => String(x).padStart(2, '0'))
-                  .join(':')}
+    <span className="battery stack compact">
+      <span className="row">
+        <strong>{title}</strong>
+        <small title={rate.resetsAt ? new Date(rate.resetsAt).toLocaleString() : undefined}>
+          {!mini && t('已用 ' + used + '% · ', used + '% used · ')}
+          {reset}
         </small>
-      </div>
-      <progress max="100" value={rate.usedPercent} className={rate.usedPercent >= 90 ? 'urgent' : ''} />
-    </div>
+      </span>
+      <progress
+        aria-label={title}
+        max={100}
+        value={remaining}
+        className={remaining > 40 ? 'full' : remaining > 15 ? 'low' : 'urgent'}
+      />
+    </span>
   )
 }
 function focusForm(form: HTMLFormElement | null) {
@@ -234,10 +241,10 @@ export function UsagePage({
   }
   const header = (
     <div className="row">
-      <h1>{t('用量与订阅', 'Usage & Plans')}</h1>
+      <h1>{t('额度与订阅', 'Quota & subscriptions')}</h1>
       <button onClick={() => run(refresh)}>
         <RefreshCw />
-        {t('刷新本地指标', 'Scan locally')}
+        {t('重新统计', 'Scan locally')}
       </button>
     </div>
   )
@@ -290,30 +297,11 @@ export function UsagePage({
       {header}
       <p>
         {config.settings.uiPreferences.personaMode === 'Guardian'
-          ? t('我只在本机汇总会话指标。', 'I summarize session metrics locally.')
+          ? t('我只在这台电脑上统计用量。', 'I summarize session metrics locally.')
           : t('本地离线快照', 'Offline snapshot')}
         {' · '}
         {new Date(data.scannedAt).toLocaleString()} · {t('跳过', 'Skipped')} {data.skipped}
       </p>
-      {forecast ? (
-        <Budget
-          increases={
-            subscriptions.filter(
-              (x) => ['Active', 'Trial'].includes(x.lifecycleState) && x.effectiveNextPrice > x.plan.price,
-            ).length
-          }
-          f={forecast}
-          t={t}
-          select={(budgetCurrency) =>
-            run(async () => {
-              update(await rpc('settings.update', { budgetCurrency }))
-              await refresh()
-            })
-          }
-        />
-      ) : (
-        <p>{t('预测未知', 'Forecast unknown')}</p>
-      )}
       <section className="card stack compact">
         <div className="row">
           <h2>
@@ -334,11 +322,31 @@ export function UsagePage({
         {periods(codex, data.codexStatus)}
         <small>
           {t(
-            '按事件增量归窗统计，已修复跨日高估。',
+            '每次只计新增 Token，跨天也不会重复算。',
             'Event deltas are assigned to their time windows to avoid overcounting across days.',
           )}
         </small>
       </section>
+      {forecast ? (
+        <Budget
+          increases={
+            subscriptions.filter(
+              (x) => ['Active', 'Trial'].includes(x.lifecycleState) && x.effectiveNextPrice > x.plan.price,
+            ).length
+          }
+          f={forecast}
+          t={t}
+          select={(budgetCurrency) =>
+            run(async () => {
+              update(await rpc('settings.update', { budgetCurrency }))
+              await refresh()
+            })
+          }
+        />
+      ) : (
+        <p>{t('预测未知', 'Forecast unknown')}</p>
+      )}
+
       <section className="card stack compact">
         <h2>Claude Code</h2>
         {periods(claude, data.claudeStatus)}
@@ -462,7 +470,10 @@ export function UsagePage({
             </label>
             <label>
               {t('厂商', 'Vendor')}
-              <select value={draft.vendor} onChange={(e) => change({ vendor: e.target.value as Plan['vendor'] })}>
+              <select
+                value={draft.vendor}
+                onChange={(e) => change({ vendor: e.target.value as Plan['vendor'] })}
+              >
                 {['Codex', 'Claude', 'Antigravity', 'Gemini', 'Cursor', 'Custom'].map((x) => (
                   <option key={x}>{x}</option>
                 ))}
@@ -658,7 +669,9 @@ export function UsagePage({
               )}
             </div>
             <div className="actions">
-              <span className={'tag ' + (state === 'Active' ? 'good' : state === 'Expired' ? 'urgent' : 'warn')}>
+              <span
+                className={'tag ' + (state === 'Active' ? 'good' : state === 'Expired' ? 'urgent' : 'warn')}
+              >
                 {lifecycle[state]} {p.pausedAt}
               </span>
               {(p.isStudentOrPromo || p.promoEndsOn || p.discountLabel) && (
@@ -690,7 +703,9 @@ export function UsagePage({
             <div className="actions">
               {state !== 'Expired' && (
                 <button
-                  onClick={() => transition(p.id, state === 'Active' || state === 'Trial' ? 'Paused' : 'Active')}
+                  onClick={() =>
+                    transition(p.id, state === 'Active' || state === 'Trial' ? 'Paused' : 'Active')
+                  }
                 >
                   {state === 'Active' || state === 'Trial' ? t('暂停', 'Pause') : t('恢复', 'Resume')}
                 </button>

@@ -32,23 +32,23 @@ export function Recovery({t, run, config, inspect, say}: PanelProps & {inspect:(
     })
   }
   return <section className="card stack compact">
-    <h2>{t('历史代理修复与恢复','Legacy proxy repair and recovery')}</h2>
+    <h2>{t('清理或恢复旧代理设置','Legacy proxy repair and recovery')}</h2>
     <p>{config.settings.uiPreferences.personaMode==='Guardian'?t('我会先加密备份，再删除你选中的用户变量。','I’ll encrypt a backup before removing the selected user variables.')
-      :t('先写入 DPAPI 加密 WAL，再删除选中的用户变量。','A DPAPI-encrypted WAL precedes removal of selected user variables.')}</p>
+      :t('先加密备份，再删除选中的用户变量。','An encrypted backup is saved before removing selected user variables.')}</p>
     <p className="warn">{warning} {t('仅选择明确废弃的变量。','Select obsolete variables only.')}</p>
     <button onClick={()=>run(async()=>{choose([]);set(await rpc('env.repairPreview'));await load()})}>{t('只读预览','Read-only preview')}</button>
     {preview?.length===0 && <p>{t('无可修复的字符串变量','No eligible string values')}</p>}
     {preview?.map(item=><label key={item.name}><input type="checkbox" checked={selected.includes(item)}
       onChange={e=>choose(e.target.checked?[...selected,item]:selected.filter(s=>s!==item))}/> {item.name} · {item.expectedHash.slice(0,10)}</label>)}
     {!!selected.length && <button className="warn" onClick={()=>execute()}>{t('备份并删除所选项','Back up and remove selection')}</button>}
-    <h3>{t('恢复事务','Recovery transactions')}</h3>
+    <h3>{t('恢复记录','Recovery transactions')}</h3>
     {error && <p className="warn">{error}</p>}
-    {history?.length===0 && <small>{t('尚无事务','No transactions')}</small>}
+    {history?.length===0 && <small>{t('暂无恢复记录','No transactions')}</small>}
     {history?.map(tx=><div className="line stack compact" key={tx.id}>
       <h3 className={['Prepared','Conflict'].includes(tx.state)?'warn':''}>{states[tx.state]} · {new Date(tx.created).toLocaleString()}</h3>
       <p>{tx.keys.join(' · ')}　{tx.conflicts.length>0 && '⚠ '+tx.conflicts.join(', ')}</p>
       {tx.state!=='RolledBack' && <div className="row">
-        <label><input type="checkbox" checked={approved===tx.id} onChange={e=>approve(e.target.checked?tx.id:'')}/> {t('确认恢复未冲突项','Restore non-conflicting keys')}</label>
+        <label><input type="checkbox" checked={approved===tx.id} onChange={e=>approve(e.target.checked?tx.id:'')}/> {t('只恢复仍缺失的变量','Restore non-conflicting keys')}</label>
         <button disabled={approved!==tx.id} onClick={()=>execute(tx)}>{t('回滚','Roll back')}</button>
       </div>}
     </div>)}

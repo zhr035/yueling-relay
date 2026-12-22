@@ -37,7 +37,7 @@ export function Rules({config, t, run, update, say}: PanelProps) {
       <button className="primary" onClick={() => edit({ id:crypto.randomUUID(), name:'', enabled:true,
         priority:1, matchType:'DomainSuffix', pattern:'', action:'Reject' })}><Plus/>{t('新增规则','Add rule')}</button></div>
     <section className="card stack compact">
-      <h2><WandSparkles/>{t('多 AI 全家桶分厂商分流','Multi-AI vendor routes')}</h2>
+      <h2><WandSparkles/>{t('为不同 AI 工具选择出口','Multi-AI vendor routes')}</h2>
       <p>{t('可单选或组合。其余目标直连，结界防裸连开启时会拒绝直连。','Select one or more. Unmatched traffic goes direct unless Cage blocks direct connections.')}</p>
       <div className="fields">{['Codex','Claude','Antigravity','Cursor'].map(v=><label key={v}>{v}
         <select value={routes[v]??''} onChange={e=>route({...routes,[v]:e.target.value})}>
@@ -82,8 +82,8 @@ export function Rules({config, t, run, update, say}: PanelProps) {
         <button type="button" onClick={()=>edit(undefined)}>{t('取消','Cancel')}</button></div>
     </form>}
     <section className="card stack compact">
-      <h2>{t('按优先级匹配，首条生效','First match by priority')} · {rules.length}</h2>
-      <p>{t('未命中时沿用当前出口。删除节点或组前请先解除引用。','Unmatched traffic uses the current route. Remove references before deleting a profile or group.')}</p>
+      <h2>{t('按顺序检查，只用第一条匹配的规则','First match by priority')} · {rules.length}</h2>
+      <p>{t('没有匹配时走当前出口。删除节点或组前，先移除使用它的规则。','Unmatched traffic uses the current route. Remove references before deleting a profile or group.')}</p>
       {[...rules].sort((a,b)=>a.priority-b.priority).map(r=><div key={r.id} className="row line">
         <span className="tag">{r.priority}</span><div className="grow"><h3>{r.name}</h3>
           <p>{match[r.matchType]} {r.pattern} → {actions[r.action]} {targets(r.action).find(n=>n.id===r.targetId)?.name}</p></div>
@@ -96,7 +96,7 @@ export function Rules({config, t, run, update, say}: PanelProps) {
     <section className="card stack compact">
       <div className="row"><h2>{actions.FailoverGroup}</h2>
         <button onClick={()=>change({id:crypto.randomUUID(),name:'',profileIds:[],allowDirectFallback:false})}><Plus/>{t('新增组','New group')}</button></div>
-      <p className="warn">{t('默认禁止全部失效后静默直连。启用直连兜底会暴露本机出口。','All proxies down? Direct fallback is off by default. Enabling it exposes your own network address.')}</p>
+      <p className="warn">{t('所有代理失效时默认断开。允许直连会暴露本机出口。','All proxies down? Direct fallback is off by default. Enabling it exposes your own network address.')}</p>
       {group && <form className="stack compact" onSubmit={e=>{ e.preventDefault(); void save(()=>rpc('failover.save',group)) }}>
         <input required placeholder={t('组名','Group name')} maxLength={96} value={group.name} onChange={e=>change({...group,name:e.target.value})}/>
         {group.profileIds.map((id,i)=>{

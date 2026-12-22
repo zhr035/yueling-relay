@@ -41,6 +41,7 @@ public sealed class RelayWindow : Window, IDesktopActions
     private readonly Uri page = new($"https://{Host}/index.html");
     private bool drained;
     private bool exiting;
+    private volatile bool updateLaunched;
     private TrayService? tray;
     private HotkeyService? hotkeys;
 
@@ -136,7 +137,8 @@ public sealed class RelayWindow : Window, IDesktopActions
         };
         rpc = new(proxy, new InstallationDiscovery(), new WindowsEnvironmentInspector(), settingsStore,
             this, credentials: credentials, tester: new UpstreamHandshakeTester(connector), root: dataRoot,
-            pool: pool, repairer: TransactionalEnvironmentRepairer.Create(dataRoot),
+            pool: pool, purity: new(connector), onUpdateLaunched: () => updateLaunched = true,
+            repairer: TransactionalEnvironmentRepairer.Create(dataRoot),
             applyHotkeys: keys => Dispatcher.InvokeAsync(() => hotkeys!.Apply(keys)).Task);
         Icon = System.Windows.Media.Imaging.BitmapFrame.Create(new Uri(Shortcut.IconPath));
 #if DEBUG
@@ -170,6 +172,7 @@ public sealed class RelayWindow : Window, IDesktopActions
             var settings = (await rpc.Store.GetAsync(closing.Token)).Settings;
             if (closing.IsCancellationRequested) return;
             await pool.SyncSettingsAsync(settings, SwitchMode.Graceful, closing.Token);
+            if (settings.UpdatePreferences.AutoCheckOnStartup) CheckForUpdate();
             hotkeys = new((System.Windows.Interop.HwndSource)PresentationSource.FromVisual(this),
                 () => { if (IsVisible && WindowState != WindowState.Minimized) Hide(); else Restore(); }, ToggleBridge);
             try { hotkeys.Apply(settings.Hotkeys); }
@@ -209,6 +212,20 @@ public sealed class RelayWindow : Window, IDesktopActions
         }
     }
 
+    private async void CheckForUpdate()
+    {
+        try
+        {
+            var reply = await SendAsync("""{"jsonrpc":"2.0","id":1,"method":"updates.check","params":{}}""");
+            using var json = System.Text.Json.JsonDocument.Parse(reply);
+            if (!json.RootElement.TryGetProperty("result", out var result) ||
+                result.GetProperty("error").ValueKind != System.Text.Json.JsonValueKind.Null)
+                System.Diagnostics.Trace.TraceWarning("Startup update check failed");
+        }
+        catch (OperationCanceledException) when (closing.IsCancellationRequested) { /* shutdown */ }
+        catch (Exception ex) { System.Diagnostics.Trace.TraceWarning("Startup update: {0}", ex.GetType().Name); }
+    }
+
     private async void Message(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
     {
         if (!Trusted(e.Source) || closing.IsCancellationRequested) return;
@@ -220,6 +237,14 @@ public sealed class RelayWindow : Window, IDesktopActions
         }
         catch (OperationCanceledException) when (closing.IsCancellationRequested) { /* shutdown */ }
         catch (Exception ex) { System.Diagnostics.Trace.TraceError("WebView2 RPC: {0}", ex.GetType().Name); }
+        finally
+        {
+            if (updateLaunched && !closing.IsCancellationRequested)
+            {
+                exiting = true;
+                Close();
+            }
+        }
     }
 
     private async void Shutdown(object? sender, System.ComponentModel.CancelEventArgs e)
@@ -228,7 +253,7 @@ public sealed class RelayWindow : Window, IDesktopActions
         e.Cancel = true;
         if (closing.IsCancellationRequested) return;
         if (!exiting && rpc.Store.Current.UiPreferences.MinimizeToTrayOnClose) { Hide(); return; }
-        if (pool.GetCombinedConnectionsSnapshot().ActiveCount > 0 && MessageBox.Show(this,
+        if (!updateLaunched && pool.GetCombinedConnectionsSnapshot().ActiveCount > 0 && MessageBox.Show(this,
             rpc.Store.Current.UiPreferences.Language == "en-US" ? "Disconnect active tunnels and exit?" : "退出将断开活跃连接，确定退出吗？",
             Title, MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
         { exiting = false; return; }
@@ -238,6 +263,8 @@ public sealed class RelayWindow : Window, IDesktopActions
         try { await Task.WhenAll(pending.ToArray()); }
         catch (OperationCanceledException) when (closing.IsCancellationRequested) { /* shutdown */ }
         catch (Exception ex) { System.Diagnostics.Trace.TraceError("RPC shutdown: {0}", ex.GetType().Name); }
+        try { await rpc.StopUpdatesAsync(); }
+        catch (Exception ex) { System.Diagnostics.Trace.TraceError("Update stop: {0}", ex.GetType().Name); }
         try { await pool.DisposeAsync(); }
         catch (Exception ex) { System.Diagnostics.Trace.TraceError("Bridge stop: {0}", ex.GetType().Name); }
         finally { systemEvents.Dispose(); }

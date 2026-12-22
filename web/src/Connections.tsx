@@ -62,7 +62,7 @@ export function MonitorPage({ status, t, reconnect, close, channels }: Props) {
           }}
         >
           <option value="">{t('全部通道', 'All channels')}</option>
-          <option value="global">{t('共享桥', 'Shared bridge')}</option>
+          <option value="global">{t('共享通道', 'Shared channel')}</option>
           {channels
             .filter((c) => c.isolated)
             .map((c) => (
@@ -86,15 +86,24 @@ export function MonitorPage({ status, t, reconnect, close, channels }: Props) {
                 ? status?.activeProfileName
                 : lane(filter)?.effectiveProfileName}
           </h2>
-          {filter && <span className="tag">Gen #{snapshot?.currentGeneration ?? '—'}</span>}
+          {filter && (
+            <span className="tag">
+              {t(
+                '当前第 ' + (snapshot?.currentGeneration ?? '—') + ' 批路由',
+                'Route batch ' + (snapshot?.currentGeneration ?? '—'),
+              )}
+            </span>
+          )}
         </div>
         <div>
-          <small>{t('活跃隧道', 'Active tunnels')}</small>
+          <small>{t('活跃连接', 'Active tunnels')}</small>
           <b className="good">{snapshot?.activeCount ?? '—'}</b>
         </div>
         <div>
-          <small>{t('旧代次残留', 'Old generation')}</small>
-          <b className={old ? 'warn' : ''}>{old ?? '—'}</b>
+          <small>{t('仍在使用上一个节点', 'On the previous node')}</small>
+          <b className={old ? 'warn' : ''}>
+            {old == null ? '—' : t(old + ' 条旧连接', old + ' older connections')}
+          </b>
         </div>
         <div>
           <small>{t('累计流量', 'Total traffic')}</small>
@@ -113,7 +122,7 @@ export function MonitorPage({ status, t, reconnect, close, channels }: Props) {
           <div className="actions">
             <button className={!recent ? 'selected' : ''} onClick={() => select(false)}>
               <Activity />
-              {t('活跃隧道', 'Active')}
+              {t('活跃连接', 'Active')}
             </button>
             <button className={recent ? 'selected' : ''} onClick={() => select(true)}>
               {t('最近记录', 'Recent')} · {snapshot?.recent.length ?? '—'}
@@ -133,7 +142,7 @@ export function MonitorPage({ status, t, reconnect, close, channels }: Props) {
                 {[
                   t('所属通道', 'Channel'),
                   t('目标 / 协议', 'Target / Method'),
-                  t('出口 / 代次', 'Route / Gen'),
+                  t('出口 / 批次', 'Route / batch'),
                   t('上行 / 下行', 'Sent / Received'),
                   t('持续时间', 'Duration'),
                   t('状态', 'Status'),
@@ -151,12 +160,13 @@ export function MonitorPage({ status, t, reconnect, close, channels }: Props) {
                     : r.appKey === 'global'
                       ? status?.generation
                       : lane(r.appKey)?.generation)
-                const elapsed = (r.endedAtUtc ? Date.parse(r.endedAtUtc) : Date.now()) - Date.parse(r.startedAtUtc)
+                const elapsed =
+                  (r.endedAtUtc ? Date.parse(r.endedAtUtc) : Date.now()) - Date.parse(r.startedAtUtc)
                 return (
                   <tr key={r.id}>
                     <td>
                       <span className="tag">
-                        {r.appKey === 'global' ? t('共享桥', 'Shared bridge') : r.appName}
+                        {r.appKey === 'global' ? t('共享通道', 'Shared channel') : r.appName}
                       </span>
                     </td>
                     <td>
@@ -195,7 +205,7 @@ export function MonitorPage({ status, t, reconnect, close, channels }: Props) {
         {rows?.length === 0 && !error && (
           <div className="empty">
             <Cable />
-            <h3>{recent ? t('暂无最近记录', 'No recent records') : t('暂无活跃隧道', 'No active tunnels')}</h3>
+            <h3>{recent ? t('暂无最近记录', 'No recent records') : t('暂无活跃连接', 'No active tunnels')}</h3>
             <p>
               {t(
                 '通过本地桥的连接会显示在这里，最近记录保留 100 条。',

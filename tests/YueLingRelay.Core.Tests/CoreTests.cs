@@ -51,6 +51,7 @@ public sealed class CoreTests
         foreach (var error in Enum.GetValues<ErrorCode>())
         {
             if (error == ErrorCode.YL4102) Assert.Equal(4102, (int)error);
+            else if (error == ErrorCode.YL4104) Assert.Equal(4104, (int)error);
             else Assert.InRange((int)error, 1001, 4002);
             Assert.Equal($"YL{(int)error}", error.ToString());
         }

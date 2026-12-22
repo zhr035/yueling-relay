@@ -2,6 +2,18 @@
 
 [升级与回滚 / Upgrade & Rollback](#upgrade) · [操作指南 / User guide](docs/USER-GUIDE.md) · [安全策略 / Security](SECURITY.md)
 
+## 未发布 / Unreleased
+
+| 类别 / Category | 中文 | English |
+| --- | --- | --- |
+| 安装 / Installation | 新增当前用户级 Windows x64 安装包，支持原地升级。保留自包含便携包，两版共用用户数据。 | Per-user Windows x64 Setup supports in-place upgrades. The self-contained portable ZIP shares the same user data. |
+| 更新 / Updates | 支持代理桥优先、GitHub 直连与镜像下载。启动检查可选，下载和安装需确认。官方摘要随下载核验，安装前再次核对大小与 SHA-256。 | Choose Relay first, direct GitHub or a binary mirror. Startup checks are optional. Users initiate downloads and installation. Setup size and SHA-256 are rechecked before launch. |
+| 首页 / Home | 四个常用入口加一个可展开的进阶工具菜单。首页三步选节点、启动 AI、看保护范围与额度。 | Four main pages and one expandable menu put route selection, launch, coverage and quota on Home. |
+| 检测 / Checks | 新增 IP 纯净度估算、可选深度情报、Cloudflare 出口对照与五家 AI 匿名连通性检测。 | Exit risk estimates, optional deep lookup, Cloudflare comparisons and anonymous checks cover five AI services. |
+| 额度 / Quota | 电量条改为显示剩余比例，详情同时标注已用比例和重置倒计时，可对照增量统计与多币种订阅预测。 | Bars now show remaining quota alongside usage, reset timers, local deltas and multi-currency forecasts. |
+| 入门 / Quickstart | 更新四步向导、六张模拟预览截图、演示动图与图文上手指南。 | Updated four-step setup, six preview screenshots, a walkthrough GIF and an illustrated guide. |
+| 测试与安全 / Tests & security | 增加更新来源与文件校验、IP 情报、凭据排除和界面预览测试。发布流程在证明前与下载后复核双包与清单，为三份文件生成 SLSA 构建来源证明。 | Added update, IP lookup, secret exclusion and preview tests. Release checks run before attestation and after artifact download. Provenance covers both binaries and the manifest. |
+
 ## v2.1.0
 
 | 类别 / Category | 中文 | English |
@@ -37,16 +49,16 @@
 <a id="upgrade"></a>
 ## 升级与回滚 / Upgrade & Rollback
 
-**各便携目录共享同一 Windows 用户的数据。** 只保留旧程序目录无法还原配置。不要同时运行两版。
+**安装版和各便携目录共享同一 Windows 用户的 `%LOCALAPPDATA%\YueLingRelay\` 数据。** 卸载安装版不会删除配置、凭据、备份和恢复记录。只保留旧程序目录无法还原配置。不要同时运行两版。
 
-1. **升级前**　在「设置 → 本地配置备份」选择「导出配置备份（无凭据）」并标记来源版本。旧版没有此入口时，先彻底退出，再在本机私密保留该版 `%LOCALAPPDATA%\YueLingRelay\config\` 的副本。旧版原始配置与无凭据导出包格式不同。
-2. **并行目录升级**　[核验发行包](SECURITY.md)后解压到新目录。保存工作，从托盘彻底退出旧版，再启动新版。核对节点、规则、通道与保护状态。监听地址变化时，重新从工作台启动客户端。
-3. **撤销配置导入**　在「本地备份与自动回滚快照」按时间选择导入前的 `pre-import-*.json`，确认「恢复此快照」。也可从文件导入兼容的无凭据备份。快照位于 `%LOCALAPPDATA%\YueLingRelay\backups\`。恢复会替换配置，可能断开连接，须重新输入代理凭据并测活。
+1. **升级前**　在「进阶工具 → 设置与更新 → 本地配置备份」（旧版在「设置」）选择「导出配置备份（无凭据）」并标记来源版本。旧版没有此入口时，先彻底退出，再在本机私密保留该版 `%LOCALAPPDATA%\YueLingRelay\config\` 的副本。旧版原始配置与无凭据导出包格式不同。
+2. **升级或从便携版转安装版**　保存工作。应用内升级在「设置与更新」下载，校验通过后确认安装并重启。手动升级先[核验发行包](SECURITY.md)，从托盘彻底退出旧版，再双击 Setup 原地覆盖或首次安装。继续使用便携版时完整解压到新目录再启动。核对节点、规则、通道与保护状态。监听地址变化时，重新从工作台启动客户端。
+3. **撤销配置导入**　在「本地备份与自动回滚快照」按时间选择导入前的 `pre-import-*.json`，确认「恢复此快照」。也可从文件导入兼容的无凭据备份。快照位于 `%LOCALAPPDATA%\YueLingRelay\backups\`。恢复会替换配置，可能断开连接，须重新输入代理凭据及可选检测 Key 并测活。
 4. **退回旧版**　备份当前状态并彻底退出。使用目标版本匹配的配置。若保留的是旧版原始副本，在程序退出时另存当前配置，再放回旧版副本。若使用导出包，仅通过支持该格式的版本导入。不要直接把导出包改名为 `settings.json`。启动已核验的旧便携版，复查出口。无需修改系统代理、用户环境或 AI 客户端设置，也无需执行历史环境修复。
 
-**Portable folders share per-user data.** Run one version at a time.
+**Setup and portable builds share per-user data.** Uninstalling Setup preserves settings, secrets, backups and recovery records. Run one version at a time.
 
 1. Export a credential-free backup in Settings and label it with the source version. For older builds without export, fully exit and keep a private local copy of the original `config` directory.
-2. [Verify both assets](SECURITY.md), extract into a separate folder, exit the old tray process and start the new build. Check profiles, rules, channels and coverage. Relaunch clients if listener addresses changed.
-3. To undo an import, restore the preceding `pre-import-*.json` snapshot from the local backup list or import a compatible export. Snapshots live in `%LOCALAPPDATA%\YueLingRelay\backups\`. Replacement may disconnect tunnels. Re-enter proxy credentials and test the route.
+2. Save work and confirm a verified in-app update, or [verify the release](SECURITY.md) and exit the tray app before manual installation. Run Setup to upgrade in place or switch from portable. For a portable upgrade, extract into a separate folder. Check profiles, rules, channels and coverage. Relaunch clients if listener addresses changed.
+3. To undo an import, restore the preceding `pre-import-*.json` snapshot from the local backup list or import a compatible export. Snapshots live in `%LOCALAPPDATA%\YueLingRelay\backups\`. Replacement may disconnect tunnels. Re-enter proxy credentials and the optional lookup key, then test the route.
 4. To downgrade, save current settings and exit. Use a matching configuration with the verified older build. Restore a raw directory copy only while stopped. Import an export through a compatible UI and never rename it to `settings.json`. Leave system proxies, user environment, repair records and AI settings alone.

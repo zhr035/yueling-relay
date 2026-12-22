@@ -1,4 +1,20 @@
+param([switch]$RequireInstaller, [switch]$SkipInstaller)
+
 . (Join-Path $PSScriptRoot 'common.ps1')
+if ($RequireInstaller -and $SkipInstaller) { throw 'Choose either -RequireInstaller or -SkipInstaller.' }
+$iscc = $null
+if (!$SkipInstaller) {
+    $compiler = Get-Command iscc -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($compiler) { $iscc = $compiler.Source }
+    else {
+        foreach ($base in @(${env:ProgramFiles(x86)}, $env:ProgramFiles)) {
+            if (!$base) { continue }
+            $candidate = Join-Path $base 'Inno Setup 6\ISCC.exe'
+            if (Test-Path -LiteralPath $candidate -PathType Leaf) { $iscc = $candidate; break }
+        }
+    }
+    if (!$iscc -and $RequireInstaller) { throw 'Inno Setup 6 (ISCC.exe) is required to build the installer.' }
+}
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $version = ([xml](Get-Content -Raw -LiteralPath (Join-Path $repoRoot 'Directory.Build.props'))).Project.PropertyGroup.Version
 if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid release version' }
@@ -6,6 +22,8 @@ $name = "YueLingRelay-v$version-win-x64"
 $release = Join-Path $repoRoot 'artifacts\release'
 $stage = Join-Path $release "staging\$name"
 $zip = Join-Path $release "$name-portable.zip"
+$setup = Join-Path $release "$name-Setup.exe"
+$manifest = Join-Path $release 'SHA256SUMS.txt'
 Invoke-RelayTool 'pnpm' 'install --frozen-lockfile' (Join-Path $repoRoot 'web')
 Invoke-RelayTool 'pnpm' 'build' (Join-Path $repoRoot 'web')
 foreach ($part in @('artifacts','artifacts\release','artifacts\release\staging',"artifacts\release\staging\$name")) {
@@ -60,8 +78,34 @@ foreach ($item in @(
 }
 $app = Get-Item -LiteralPath (Join-Path $stage 'YueLingRelay.Desktop.exe')
 if ($app.VersionInfo.ProductVersion -ne $version) { throw 'Unexpected product version' }
-if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip }
+foreach ($output in @($manifest, $setup, $zip)) {
+    if (Test-Path -LiteralPath $output) {
+        $old = Get-Item -LiteralPath $output -Force
+        if ($old.PSIsContainer -or ($old.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw 'Unexpected release output path'
+        }
+        Remove-Item -LiteralPath $output
+    }
+}
 [IO.Compression.ZipFile]::CreateFromDirectory($stage, $zip, [IO.Compression.CompressionLevel]::Optimal, $true)
-$sum = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant()
-"$sum  $name-portable.zip" | Set-Content -Encoding Ascii -LiteralPath (Join-Path $release 'SHA256SUMS.txt')
-Write-Host "$zip $sum"
+$zipSum = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant()
+$lines = @()
+if ($iscc) {
+    $arguments = '/Q "/DMyAppVersion={0}" "/DSourceDir={1}" "/DOutputDir={2}" "installer\YueLingRelay.iss"' -f $version, $stage, $release
+    Invoke-RelayTool $iscc $arguments $repoRoot 600
+    $installer = Get-Item -LiteralPath $setup
+    # Inno Setup 6 pads the text resource with spaces. Also verify the numeric resource.
+    $info = $installer.VersionInfo
+    $numeric = [version]::new($info.ProductMajorPart, $info.ProductMinorPart, $info.ProductBuildPart, $info.ProductPrivatePart)
+    if ($installer.PSIsContainer -or $installer.Length -le 0 -or $installer.Length -gt 200MB -or
+        $info.ProductVersion.TrimEnd(' ') -cne $version -or $numeric -ne [version]"$version.0") {
+        throw 'Invalid installer size or product version'
+    }
+    $setupSum = (Get-FileHash -Algorithm SHA256 -LiteralPath $setup).Hash.ToLowerInvariant()
+    $lines += "$setupSum  $name-Setup.exe"
+}
+elseif ($SkipInstaller) { Write-Host 'Installer skipped by request. Building portable ZIP only.' }
+else { Write-Warning 'Inno Setup 6 (ISCC.exe) not found. Building portable ZIP only.' }
+$lines += "$zipSum  $name-portable.zip"
+$lines | Set-Content -Encoding Ascii -LiteralPath $manifest
+$lines | ForEach-Object { Write-Host $_ }

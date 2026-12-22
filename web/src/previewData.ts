@@ -8,12 +8,17 @@ import {
   type Vendor,
 } from './rpc'
 export const version: VersionInfo = {
-  version: '2.1.0',
+  version: '2.2.0',
   upgradeNoteZh: '升级前请备份配置，导入后重新输入代理凭据。',
   upgradeNoteEn: 'Back up first and re-enter proxy credentials after import.',
   rollbackNoteZh: '回退请使用原版本配置快照。',
   rollbackNoteEn: 'Use a matching snapshot to roll back.',
   changelog: [
+    {
+      version: '2.2.0',
+      highlightsZh: ['快速启动与剩余额度', '出口 IP 检测与应用内更新'],
+      highlightsEn: ['Quick launch and remaining quota', 'Exit IP checks and in-app updates'],
+    },
     {
       version: '2.1.0',
       highlightsZh: ['独立通道与五厂商体检', '增量用量、订阅预测和无凭据备份'],

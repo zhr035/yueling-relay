@@ -1,0 +1,270 @@
+import { useRef, useState } from 'react'
+import { Radar, KeyRound } from 'lucide-react'
+import { rpc, type IpPurityReport, type Channel, type AiAvailabilityCheck } from './rpc'
+import type { PanelProps } from './Rules'
+type T = PanelProps['t']
+type ReportProps = { report: IpPurityReport; t: T }
+
+export function Grade({ report: r, t }: ReportProps) {
+  const grade = {
+    Clean: t('极纯净', 'Clean'),
+    Good: t('较干净', 'Good'),
+    Moderate: t('常规机房 / 一般', 'Moderate'),
+    HighRisk: t('高风险', 'High risk'),
+    Unknown: t('暂无法判断', 'Unknown'),
+  }
+  return (
+    <span className={'tag grade ' + r.grade}>
+      {r.purityScore ?? t('暂无法评分', 'No score')} · {grade[r.grade]}
+    </span>
+  )
+}
+
+function Service({ service: s, t }: { service: AiAvailabilityCheck; t: T }) {
+  const [label, hint] = {
+    Available: [
+      t('可用', 'Available'),
+      t('服务入口可达，账号权限另计。', 'Reachable. Account access may vary.'),
+    ],
+    RegionRestricted: [
+      t('地区受限', 'Region restricted'),
+      t('请核对服务支持的地区。', 'Check supported regions.'),
+    ],
+    RateLimited: [
+      t('限流 429', 'Rate limited 429'),
+      t('请求过多，稍后再试。', 'Too many requests. Try again later.'),
+    ],
+    Blocked: [t('被拒绝 403', 'Blocked 403'), t('服务拒绝了本次请求。', 'The service refused this request.')],
+    Unreachable: [
+      t('无法连接', 'Unreachable'),
+      t('请用网络医生检查连接。', 'Run Network Doctor to investigate.'),
+    ],
+    Unknown: [t('未知', 'Unknown'), t('未能判断，请稍后重试。', 'Inconclusive. Try again later.')],
+  }[s.state]
+  return (
+    <article className="readout stack compact">
+      <h3>{s.vendor === 'Codex' ? 'Codex (OpenAI)' : s.displayName}</h3>
+      <strong className={s.state}>{label}</strong>
+      <small>{[s.edgeLoc, s.edgeColo].filter(Boolean).join(' · ') || t('边缘地区未知', 'Edge unknown')}</small>
+      <small>
+        HTTP {s.httpStatus ?? '—'} · {s.latencyMs} ms
+      </small>
+      <p>{s.httpStatus === 401 ? t('401 = 已通达鉴权入口', '401 = sign-in endpoint reached') : hint}</p>
+    </article>
+  )
+}
+
+export function PurityReport({ report: r, t }: ReportProps) {
+  const unknown = t('未知', 'Unknown')
+  const network = {
+    Residential: t('住宅家宽', 'Residential'),
+    Isp: t('运营商宽带', 'ISP'),
+    Mobile: t('移动网络', 'Mobile'),
+    Business: t('商业宽带', 'Business'),
+    Datacenter: t('机房托管', 'Datacenter'),
+    Unknown: unknown,
+  }
+  const flags = [
+    t('住宅', 'Home'),
+    t('机房', 'Hosting'),
+    t('VPN·代理', 'VPN / proxy'),
+    'Tor',
+    t('滥用记录', 'Abuse'),
+  ]
+  return (
+    <>
+      <div className="row">
+        <h3>
+          {r.profileName} · {t('最近检测', 'Last checked')} {new Date(r.checkedAtUtc).toLocaleString()}
+        </h3>
+        <small>
+          {t('数据来源', 'Source')} · {r.providerSource}
+        </small>
+      </div>
+      {r.error && (
+        <p className="warn">
+          {t(
+            '未取得出口信息，仍可查看各服务的检测结果。',
+            'Exit lookup failed. Service checks are still shown.',
+          )}{' '}
+          · {r.error}
+        </p>
+      )}
+      <div className="purityGrid">
+        <div className="score stack">
+          <span>{t('IP 纯净度', 'IP purity')}</span>
+          <Grade report={r} t={t} />
+          <small>{t('满分 100，越高越好', 'Higher is better · out of 100')}</small>
+        </div>
+        <div>
+          <small>{t('出口 IP 与地区', 'Exit IP & region')}</small>
+          <h2>{r.exitIp ?? unknown}</h2>
+          <p>
+            {r.countryName} {r.countryCode && '(' + r.countryCode + ')'} ·{' '}
+            {[r.region, r.city].filter(Boolean).join(' / ') || unknown}
+          </p>
+        </div>
+        <div>
+          <small>{t('网络属性与运营商', 'Network & provider')}</small>
+          <h2>{network[r.networkType]}</h2>
+          <p>
+            {r.asn ?? unknown} · {r.organization ?? unknown}
+          </p>
+        </div>
+        <div>
+          <small>{t('风险标记', 'Risk signals')}</small>
+          <div className="actions">
+            {[r.isResidential, r.isHosting, r.isProxyOrVpn, r.isTor, r.isAbuser].map((flag, i) => (
+              <span key={i} className={'tag ' + (flag === true && i > 0 ? 'warn' : '')}>
+                {flags[i]} · {flag === null ? unknown : flag ? t('检出', 'Detected') : t('正常', 'Clear')}
+              </span>
+            ))}
+          </div>
+          {!r.hasDeepIntel && (
+            <small>
+              {t('配置可选免费 Key 可查看更多风险标记', 'An optional free key can reveal more signals.')}
+            </small>
+          )}
+        </div>
+        <div>
+          <small>{t('Cloudflare 边缘出口对照', 'Cloudflare edge comparison')}</small>
+          <h3>
+            {r.cloudflareExitIp ?? unknown} · {r.cloudflareLoc ?? '—'} · {r.cloudflareColo ?? '—'}
+          </h3>
+          {r.routeConsistent === null ? (
+            <p>{t('暂无法对照', 'Comparison unavailable')}</p>
+          ) : r.routeConsistent ? (
+            <p className="good">{t('出口一致 · 无分流错乱', 'Exits match · no mismatch detected')}</p>
+          ) : (
+            <p className="warn">
+              {t(
+                '常规出口与 Cloudflare 出口不同，请检查分流或 DNS 泄露。仅凭此项无法确定原因。',
+                'Exits differ. Check routing or DNS leaks. This alone cannot identify the cause.',
+              )}
+            </p>
+          )}
+        </div>
+      </div>
+      <div className="serviceGrid">
+        {r.services.map((service) => (
+          <Service key={service.vendor} service={service} t={t} />
+        ))}
+      </div>
+      <small>
+        {t(
+          r.disclaimer,
+          'Third-party estimates are not an official ban decision. Reachability does not guarantee account or model access.',
+        )}
+      </small>
+    </>
+  )
+}
+
+export function Purity({
+  config,
+  t,
+  channels,
+  run,
+  update,
+  reports,
+  check,
+  checking,
+}: PanelProps & {
+  channels: Channel[]
+  reports: IpPurityReport[]
+  checking: boolean
+  check: (target: { profileId?: string; appKey?: string }) => void
+}) {
+  const [target, select] = useState('')
+  const key = useRef<HTMLInputElement>(null)
+  const { profiles, activeProfileId, hasIpPurityApiKey } = config.settings
+  const options = [
+    ...profiles.map((p) => ({ value: 'p:' + p.id, label: p.id === 'direct' ? t('直连', 'Direct') : p.name })),
+    ...channels
+      .filter((c) => c.isolated)
+      .map((c) => ({
+        value: 'a:' + c.appKey,
+        label: t('独立通道 · ', 'Channel · ') + c.displayName + ' · ' + c.effectiveProfileName,
+      })),
+  ]
+  const value = options.some((x) => x.value === target) ? target : 'p:' + activeProfileId
+  const report = reports.find((r) =>
+    r.appKey
+      ? 'a:' + r.appKey === value &&
+        channels.some((c) => c.appKey === r.appKey && c.effectiveProfileId === r.profileId)
+      : 'p:' + r.profileId === value,
+  )
+  function save(clear: boolean) {
+    const apiKey = key.current!.value.trim()
+    key.current!.value = ''
+    void run(async () => update(await rpc('purity.setApiKey', clear ? { clear: true } : { apiKey })))
+  }
+  return (
+    <section id="purity" className="card stack">
+      <h2>
+        <Radar />
+        {t('IP 纯净度与五大 AI 可用性', 'IP purity & five AI services')}
+      </h2>
+      <div className="actions">
+        <select
+          disabled={checking}
+          aria-label={t('检测出口', 'Exit to check')}
+          value={value}
+          onChange={(e) => select(e.target.value)}
+        >
+          {options.map((x) => (
+            <option key={x.value} value={x.value}>
+              {x.label}
+            </option>
+          ))}
+        </select>
+        <button
+          className="primary"
+          disabled={checking}
+          onClick={() =>
+            check(value.startsWith('a:') ? { appKey: value.slice(2) } : { profileId: value.slice(2) })
+          }
+        >
+          {checking
+            ? t('正在检测…', 'Checking…')
+            : t('检测 IP 纯净度与 AI 可用性', 'Check IP purity & AI access')}
+        </button>
+      </div>
+      <small>
+        {t(
+          '只测所选出口，不切换节点。匿名访问第三方服务，不读登录文件、不消耗 Token。',
+          'Tests the selected exit without switching. Anonymous third-party checks read no login files and use no tokens.',
+        )}
+      </small>
+      {report && <PurityReport report={report} t={t} />}
+      <details className="line">
+        <summary>
+          {t('可选：配置 ipapi.is 免费 Key 解锁深度情报', 'Optional · Free ipapi.is key for deeper checks')} ·{' '}
+          {hasIpPurityApiKey ? t('已加密保存', 'Encrypted') : t('未配置', 'Not set')}
+        </summary>
+        <form
+          className="actions"
+          autoComplete="off"
+          onSubmit={(e) => {
+            e.preventDefault()
+            save(false)
+          }}
+        >
+          <KeyRound />
+          <input
+            required
+            ref={key}
+            aria-label="ipapi.is API Key"
+            type="password"
+            autoComplete="new-password"
+            maxLength={512}
+          />
+          <button>{t('加密保存', 'Save encrypted')}</button>
+          <button type="button" disabled={!hasIpPurityApiKey} onClick={() => save(true)}>
+            {t('清除', 'Clear')}
+          </button>
+        </form>
+      </details>
+    </section>
+  )
+}

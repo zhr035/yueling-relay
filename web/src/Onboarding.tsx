@@ -1,17 +1,39 @@
 import { useEffect, useRef, useState } from 'react'
 import { ArrowRight, ScanLine, ShieldCheck } from 'lucide-react'
 import { rpc, preview, type Candidate, type Scan, type Prefs, type Handshake } from './rpc'
+import { Grade } from './Purity'
+import type { IpPurityReport } from './rpc'
 import { defaults, ScopeNote, type Live } from './Channels'
 import type { PanelProps } from './Rules'
 type Props = PanelProps &
-  Live & { busy: boolean; error: string; scan?: Scan; discover: () => Promise<void>; finish: () => void }
-export function Onboarding({ config, t, update, run, reload, scan, discover, finish, busy, error }: Props) {
+  Live & {
+    onPurity: (r: IpPurityReport) => void
+    busy: boolean
+    error: string
+    scan?: Scan
+    discover: () => Promise<void>
+    finish: () => void
+  }
+export function Onboarding({
+  onPurity,
+  config,
+  t,
+  update,
+  run,
+  reload,
+  scan,
+  discover,
+  finish,
+  busy,
+  error,
+}: Props) {
   const dialog = useRef<HTMLDialogElement>(null)
   useEffect(() => {
     const el = dialog.current!
     el.showModal()
     return () => el.close()
   }, [])
+  const [purity, report] = useState<IpPurityReport>()
   const [step, go] = useState(0)
   const [selected, select] = useState<string[]>([])
   const [nodes, list] = useState<Candidate[]>()
@@ -42,6 +64,7 @@ export function Onboarding({ config, t, update, run, reload, scan, discover, fin
       go(step + 1)
     })
   const activate = async (id: string) => {
+    report(undefined)
     show(undefined)
     const result = await rpc('profiles.activate', { id, switchMode: 'Graceful' })
     update(result.config)
@@ -49,9 +72,9 @@ export function Onboarding({ config, t, update, run, reload, scan, discover, fin
   }
   const titles = [
     t('欢迎来到月玲灵枢', 'Welcome to YueLing Relay'),
-    t('发现 AI 客户端', 'Discover AI clients'),
-    t('选择并验证出口', 'Choose and test a route'),
-    t('结界守卫与保护范围', 'Cage Guard & coverage'),
+    t('选择要单独设置的 AI 工具', 'Discover AI clients'),
+    t('选个出口，试试连接', 'Choose and test a route'),
+    t('决定要不要开启保护', 'Cage Guard & coverage'),
   ]
   return (
     <dialog
@@ -74,7 +97,9 @@ export function Onboarding({ config, t, update, run, reload, scan, discover, fin
             <i className={i <= step ? 'lit' : ''} key={x} />
           ))}
         </div>
-        {preview && <small className="warn">{t('预览模式（模拟数据）', 'Preview mode (simulated data)')}</small>}
+        {preview && (
+          <small className="warn">{t('预览模式（模拟数据）', 'Preview mode (simulated data)')}</small>
+        )}
         <div className="actions">
           <img src="/yueling-avatar.png" width="64" alt="" />
           <h1 id="introTitle">{titles[step]}</h1>
@@ -84,11 +109,11 @@ export function Onboarding({ config, t, update, run, reload, scan, discover, fin
             <p>
               {ui.personaMode === 'Guardian'
                 ? t(
-                    '我是月玲。我只为新进程设置代理，用本地回环连接，不强行关闭应用。',
-                    'I’m YueLing. I use local loopback, set proxies only for new processes and never force-close apps.',
+                    '我是月玲。我只给从这里启动的工具设置代理，不改系统代理，也不会关闭你的应用。',
+                    'I’m YueLing. I set the proxy only for tools launched here. Your system proxy and open apps stay untouched.',
                   )
                 : t(
-                    '代理环境只作用于新进程。使用本地回环，不强制关闭应用。',
+                    '代理仅作用于从这里启动的工具。不改系统代理，不关闭已有应用。',
                     'Proxy environment changes apply only to new processes. Local loopback only. No forced app termination.',
                   )}
             </p>
@@ -126,7 +151,7 @@ export function Onboarding({ config, t, update, run, reload, scan, discover, fin
           <>
             <p>
               {t(
-                '勾选后点击下一步创建独立通道，默认跟随全局出口。已有独立配置会保留。',
+                '勾选后点下一步，各工具就有自己的专用通道。默认使用首页节点，保留已有设置。',
                 'Continue to isolate selected clients using the global route. Existing isolated channels are preserved.',
               )}
             </p>
@@ -141,7 +166,9 @@ export function Onboarding({ config, t, update, run, reload, scan, discover, fin
                     disabled={saved}
                     checked={saved || selected.includes(i.appKey)}
                     onChange={(e) =>
-                      select(e.target.checked ? [...selected, i.appKey] : selected.filter((k) => k !== i.appKey))
+                      select(
+                        e.target.checked ? [...selected, i.appKey] : selected.filter((k) => k !== i.appKey),
+                      )
                     }
                   />
                   {i.displayName ?? i.vendor}
@@ -164,8 +191,8 @@ export function Onboarding({ config, t, update, run, reload, scan, discover, fin
           <>
             <p>
               {t(
-                '选择后立即切换全局出口。直连无需代理握手。',
-                'Selection immediately changes the global route. Direct needs no proxy handshake.',
+                '选择后立即切换首页节点。选直连就不走代理。',
+                'Selection immediately changes the global route. Direct skips the proxy.',
               )}
             </p>
             <div className="actions">
@@ -192,12 +219,35 @@ export function Onboarding({ config, t, update, run, reload, scan, discover, fin
                   })
                 }
               >
-                {t('握手测活', 'Test handshake')}
+                {t('测试连接', 'Test connection')}
               </button>
+            </div>
+            <div className="actions">
+              <button
+                onClick={() =>
+                  run(async () => {
+                    const result = await rpc('purity.check', { profileId: activeProfileId })
+                    report(result)
+                    onPurity(result)
+                  })
+                }
+              >
+                {t('顺手测一下 IP 纯净度', 'Optional · Check IP purity')}
+              </button>
+              <small>{t('匿名访问第三方，不消耗 Token', 'Anonymous third-party check · no tokens')}</small>
+              {purity && (
+                <>
+                  <span>
+                    {purity.exitIp ?? t('检测失败', 'Check failed')} {purity.countryCode}
+                  </span>
+                  <Grade t={t} report={purity} />
+                  <small>{t('第三方预估，仅供参考。', 'Third-party estimate only.')}</small>
+                </>
+              )}
             </div>
             {test && (
               <p className={test.success ? 'good' : 'warn'}>
-                {test.success ? t('握手通过', 'Handshake passed') : t('握手失败', 'Handshake failed')} ·{' '}
+                {test.success ? t('连接成功', 'Handshake passed') : t('连接失败', 'Handshake failed')} ·{' '}
                 {test.stage} · {test.latencyMs} ms {test.errorCode}
               </p>
             )}
@@ -244,7 +294,7 @@ export function Onboarding({ config, t, update, run, reload, scan, discover, fin
             <ScopeNote legend t={t} />
             <p>
               {t(
-                '启用后会访问第三方 IP 服务，防裸连还会直连对照，可能关闭旧隧道。',
+                '启用后会访问第三方 IP 服务，防裸连还会直连对照，可能断开旧连接。',
                 'Enabling guard contacts third-party IP services. Leak checks also connect directly. Existing tunnels may close.',
               )}
             </p>
@@ -274,7 +324,7 @@ export function Onboarding({ config, t, update, run, reload, scan, discover, fin
             {t('上一步', 'Back')}
           </button>
           <button className="primary" onClick={step === 3 ? done : next}>
-            {step === 3 ? t('进入工作台', 'Enter workspace') : t('下一步', 'Continue')}
+            {step === 3 ? t('进入首页', 'Enter workspace') : t('下一步', 'Continue')}
             <ArrowRight />
           </button>
         </div>

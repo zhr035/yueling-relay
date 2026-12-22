@@ -26,12 +26,12 @@ export function reason(t: T, r: Reason) {
       '疑似单实例复用旧窗口，当前连接不受保护',
       'An existing window may have been reused. This connection is unprotected.',
     ),
-    UnguardedLaunchMode: t('本次启动未使用受管代理桥', 'Launch mode bypasses the managed bridge.'),
+    UnguardedLaunchMode: t('本次启动未使用月玲的代理', 'Launch mode bypasses the managed bridge.'),
     CageDisabled: t('结界守卫未开启', 'Cage Guard is disabled.'),
     ExitNotVerified: t('出口尚未通过核验', 'Exit verification pending.'),
     SystemResumed: t('系统休眠唤醒，需重新核验出口', 'System resumed. Verify the exit again.'),
     NetworkChanged: t('网络变化，需重新核验出口', 'Network changed. Verify the exit again.'),
-    BridgeStopped: t('代理桥已停止或监听地址已改变', 'Bridge stopped or listener changed.'),
+    BridgeStopped: t('本地代理已停止或地址已变化', 'Bridge stopped or listener changed.'),
     CageTripped: t('结界已熔断，请检查后复检解锁', 'Guard tripped. Inspect and recheck to unlock.'),
   }
   return reasons[r]
@@ -73,7 +73,7 @@ export function ScopeNote({ t, legend = false }: { t: T; legend?: boolean }) {
       )}
       <p>
         {t(
-          '仅经月玲灵枢启动且通过核验的客户端桥接流量受保护。外部实例或复用旧窗口时，请保存工作，手动关闭旧窗口后从这里重启。',
+          '只保护从这里启动且通过验证的代理连接。外部实例或旧窗口可能绕过保护，请先保存工作，关闭旧窗口后从这里重启。',
           'Only verified bridge traffic from Relay launches is covered. For external or reused windows, save your work, close the old windows manually and relaunch here.',
         )}
       </p>
@@ -86,15 +86,30 @@ export function Totals({ channels, t, open }: { channels: Channel[]; t: T; open:
       <div className="row">
         <button className="link" onClick={open}>
           <ShieldCheck />
-          {t('客户端保护范围', 'Client coverage')}
+          {t('受保护范围总览', 'Protection overview')}
         </button>
         <div className="actions">
           {levels.map((x) => (
-            <ProtectionBadge key={x} t={t} level={x} count={channels.filter((c) => c.protection === x).length} />
+            <ProtectionBadge
+              key={x}
+              t={t}
+              level={x}
+              count={channels.filter((c) => c.protection === x).length}
+            />
           ))}
         </div>
       </div>
-      {channels.some((c) => c.protection === 'Unprotected' || c.externalInstanceDetected) && <ScopeNote t={t} />}
+      <small>
+        {channels.some((c) => c.externalInstanceDetected)
+          ? t(
+              '有外部窗口不受保护。保存工作，关闭旧窗口后从这里重启。',
+              'External windows are unprotected. Save, close them and relaunch here.',
+            )
+          : t(
+              '仅保护从这里启动且通过验证的连接。外部窗口不受保护。',
+              'Only verified connections launched here are covered. External windows are unprotected.',
+            )}
+      </small>
     </section>
   )
 }
@@ -180,7 +195,7 @@ export function Matrix(props: Live & PanelProps) {
       <ScopeNote t={t} legend />
       <p>
         {t(
-          '下列 IP 为最近核验记录。核验会访问第三方 IP 服务，防裸连另做直连对照。全局桥熔断会阻止所有客户端启动。',
+          '下方是最近验证的 IP。验证会访问第三方 IP 服务，防裸连还会直连一次做对比。全局熔断后无法启动任何工具。',
           'IPs show the last check. Verification contacts third-party IP services and leak detection compares a direct connection. A global trip blocks all launches.',
         )}
       </p>
@@ -252,10 +267,10 @@ function Lane({
   const isolated = draft.isolateBridge
   const binding = {
     Unbound: t('未启动', 'Stopped'),
-    Listening: t('监听中', 'Listening'),
-    Bound: t('已绑定', 'Bound'),
-    Degraded: t('上游异常', 'Degraded'),
-    Failed: t('绑定失败', 'Binding failed'),
+    Listening: t('待命就绪', 'Ready'),
+    Bound: t('正在转发', 'Forwarding'),
+    Degraded: t('代理异常', 'Proxy error'),
+    Failed: t('启动失败', 'Start failed'),
   }
   const ready = app && (app.isCli || app.capabilities.supportsAliasLaunch || app.capabilities.supportsExeLaunch)
   const save = (mode?: 'Graceful' | 'ReconnectOld') =>
@@ -308,15 +323,16 @@ function Lane({
       </div>
       <div className="readings">
         <div>
-          {c.isolated ? t('独立通道', 'Isolated') : t('共享桥', 'Shared bridge')} · {binding[c.bindingState]}
+          {c.isolated ? t('独立专用通道', 'Dedicated channel') : t('共享通道', 'Shared channel')} ·{' '}
+          {binding[c.bindingState]}
           <b>{c.bridgeAddress ?? t('未监听', 'Not listening')}</b>
         </div>
         <div>
-          Gen #{c.generation}
+          {t('当前第 ' + c.generation + ' 批路由', 'Route batch ' + c.generation)}
           <b>{c.effectiveProfileName}</b>
         </div>
         <div>
-          {t('活跃 / 旧代次', 'Active / old')}
+          {t('活跃连接 / 旧连接', 'Active / old')}
           <b>
             {c.activeTunnels} / {c.oldGenerationTunnels}
           </b>
@@ -335,7 +351,7 @@ function Lane({
               })
             }
           />
-          {t('隔离通道', 'Isolate bridge')}
+          {t('独立专用通道（互不干扰）', 'Dedicated channel (isolated)')}
         </label>
         <label>
           {t('专属出口', 'Dedicated route')}
@@ -344,7 +360,7 @@ function Lane({
             value={draft.profileId ?? ''}
             onChange={(e) => set({ ...draft, profileId: e.target.value || null })}
           >
-            <option value="">{t('跟随全局', 'Follow global')}</option>
+            <option value="">{t('跟随首页节点', 'Follow global')}</option>
             {config.settings.profiles.map((p) => (
               <option key={p.id} value={p.id}>
                 {p.name}
@@ -374,11 +390,11 @@ function Lane({
       <p>
         {!isolated
           ? t(
-              '共享桥统一使用全局出口与守卫。请开启隔离并保存，再独立切换或关闭守卫。',
+              '共享通道使用首页节点和全局保护。想单独设置，请勾选专用通道并保存。',
               'Shared bridges inherit global routing and guard. Save isolation before switching routes or disabling the guard independently.',
             )
           : t(
-              '跟随全局时自动沿用规则。请先保存隔离、规则与守卫设置。切换仅影响此通道，守卫策略可能关闭旧隧道。',
+              '跟随首页时会沿用分流规则。修改后请先保存。切换只影响此通道，结界可能断开旧连接。',
               'Following global also inherits rules. Save isolation, rules and guard changes first. Switching affects this lane only. Guard policy may close old tunnels.',
             )}
       </p>
@@ -403,10 +419,10 @@ function Lane({
           {t('保存通道', 'Save channel')}
         </button>
         <button disabled={structural} onClick={() => save('Graceful')}>
-          {t('平滑切换', 'Switch gracefully')}
+          {t('温和切换（不断对话）', 'Switch gently (keep chats)')}
         </button>
         <button disabled={structural} onClick={() => save('ReconnectOld')}>
-          {t('切换并重连旧连接', 'Switch & reconnect old')}
+          {t('立即生效（重连旧连接）', 'Switch now (reconnect)')}
         </button>
         <button disabled={!ready || c.cageState === 'Tripped'} onClick={() => app && launch(app.isCli, app)}>
           <Rocket />
@@ -432,7 +448,7 @@ function Lane({
               onClick={() =>
                 confirm(
                   t(
-                    '删除通道配置并退回共享桥？现有专属连接将断开。',
+                    '改回共享通道并删除这份设置？现有专用连接将断开。',
                     'Delete this configuration and use the shared bridge? Dedicated connections will close.',
                   ),
                 ) &&

@@ -22,7 +22,7 @@ export function label(t: Text, code?: string) {
     SystemResumed: '系统休眠唤醒',
     NetworkChanged: '网络变动',
   }
-  return code ? t(names[code] ?? code, code) : '—'
+  return code ? t(names[code] ?? code, code.replace(/([a-z])([A-Z])/g, '$1 $2')) : '—'
 }
 type Controls = { cage?: Cage; setCage: (s: Cage) => void; panic: () => void }
 export function LockBanner({ cage, setCage, t, run, reload }: PanelProps & Controls & Live) {
@@ -63,11 +63,11 @@ export function Guard(props: PanelProps & Controls & Live) {
   const locked = cage?.state === 'Tripped'
   const guardian = config.settings.uiPreferences.personaMode === 'Guardian'
   const checks = {
-    enabled: t('启用结界', 'Enable Cage'),
-    failClosedOnLaunch: t('启动前先检后放', 'Verify before launch'),
-    pinExitIp: t('锁定出口 IP', 'Pin exit IP'),
-    tripOnIpDrift: t('IP 漂移熔断', 'Trip on drift'),
-    rejectDirectLeak: t('防裸连 · 禁止直连回退', 'Prevent leaks and direct fallback'),
+    enabled: t('启用结界（定期检查出口）', 'Enable periodic exit checks'),
+    failClosedOnLaunch: t('启动前先查出口 IP（不通过就不启动）', 'Check IP before launch (stop if it fails)'),
+    pinExitIp: t('锁定出口 IP（只用指定地址）', 'Lock to one exit IP'),
+    tripOnIpDrift: t('出口 IP 变化时断开连接', 'Disconnect when the exit IP changes'),
+    rejectDirectLeak: t('禁止裸连回退（代理断了也不偷偷直连）', 'Block direct fallback if the proxy fails'),
   }
   const patch = (p: Partial<Policy>) => set({ ...policy, ...p })
   const verify = (pin: boolean) =>
@@ -76,14 +76,14 @@ export function Guard(props: PanelProps & Controls & Live) {
       await props.reload()
       say(
         pin
-          ? t('已核验并锁定本次运行基线', 'Verified and pinned for this run')
+          ? t('已验证并锁定本次出口 IP', 'Verified and pinned for this run')
           : t('出口核验通过', 'Exit verified'),
       )
     })
   return (
     <>
       <div className="row">
-        <h1>{t('结界守卫', 'Cage Guard')}</h1>
+        <h1>{t('结界防封锁', 'Cage Guard')}</h1>
         <button className="danger" type="button" onClick={panic}>
           <ShieldAlert />
           {t('全部通道紧急熔断', 'Trip all channels')}
@@ -124,18 +124,18 @@ export function Guard(props: PanelProps & Controls & Live) {
             ? t('我只守护经过代理桥的连接。', 'I guard connections through this bridge only.')
             : t('范围仅限代理桥。', 'Scope limited to bridge traffic.')}
           {t(
-            ' 探测会访问第三方 IP 服务，防裸连会额外直连对照。轮询间隙可能发生漂移。',
+            ' 探测会访问第三方 IP 服务，防裸连会额外直连对照。两次检查之间 IP 仍可能变化。',
             ' Checks contact external IP services. Leak checks also connect directly. Drift can occur between checks.',
           )}
         </p>
         <div className="actions">
           <button className="primary" disabled={locked} onClick={() => verify(false)}>
             <ScanLine />
-            {t('核验全局桥', 'Verify global bridge')}
+            {t('检查共享出口', 'Verify global bridge')}
           </button>
           <button disabled={locked} onClick={() => verify(true)}>
             <LockKeyhole />
-            {t('锁定全局出口为基线', 'Pin global exit')}
+            {t('记住当前出口 IP', 'Pin global exit')}
           </button>
           <small>
             {t('基线', 'Baseline')} · {cage?.baseline?.exitIp ?? '—'}
@@ -148,7 +148,7 @@ export function Guard(props: PanelProps & Controls & Live) {
           <label className="actions">
             <input type="checkbox" checked={accept} onChange={(e) => allow(e.target.checked)} />
             {t(
-              '接受新的自动基线，仍须符合固定 IP、地区和防裸连策略',
+              '接受本次检测到的 IP，仍须符合固定 IP、地区和防裸连策略',
               'Accept new automatic baselines. Fixed IP, region and leak checks still apply.',
             )}
           </label>
@@ -191,7 +191,11 @@ export function Guard(props: PanelProps & Controls & Live) {
         <div className="fields">
           {(Object.keys(checks) as (keyof typeof checks)[]).map((key) => (
             <label className="checkline" key={key}>
-              <input type="checkbox" checked={policy[key]} onChange={(e) => patch({ [key]: e.target.checked })} />
+              <input
+                type="checkbox"
+                checked={policy[key]}
+                onChange={(e) => patch({ [key]: e.target.checked })}
+              />
               {checks[key]}
             </label>
           ))}
@@ -217,7 +221,11 @@ export function Guard(props: PanelProps & Controls & Live) {
           </label>
           <label>
             {t('允许地区 · 留空不限', 'Allowed · blank for all')}
-            <input name="allow" placeholder="US, JP, SG, TW" defaultValue={policy.allowedCountries.join(', ')} />
+            <input
+              name="allow"
+              placeholder="US, JP, SG, TW"
+              defaultValue={policy.allowedCountries.join(', ')}
+            />
           </label>
           <label>
             {t('禁止地区 · 优先拦截', 'Blocked · takes priority')}
@@ -226,7 +234,7 @@ export function Guard(props: PanelProps & Controls & Live) {
         </div>
         <p>
           {t(
-            '启用或保存已启用的策略、变更路由会关闭旧隧道，待出口核验通过后再放行。',
+            '开启保护后，保存设置或切换节点会断开旧连接。出口验证通过后才能重新连接。',
             'Enabling or saving an active policy and changing routes close old tunnels until exits are verified.',
           )}
         </p>

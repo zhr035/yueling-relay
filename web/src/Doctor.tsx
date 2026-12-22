@@ -55,9 +55,9 @@ export function Doctor({
   const [logs, setLogs] = useState<string[]>()
   const bindings: Record<string, string> = {
     Unbound: t('未启动', 'Stopped'),
-    Listening: t('监听中', 'Listening'),
-    Bound: t('已绑定', 'Bound'),
-    Degraded: t('上游异常', 'Upstream error'),
+    Listening: t('待命就绪', 'Ready'),
+    Bound: t('正在转发', 'Forwarding'),
+    Degraded: t('代理异常', 'Proxy error'),
     Failed: t('启动失败', 'Start failed'),
   }
   const layers: Record<string, [string, string]> = {
@@ -74,15 +74,18 @@ export function Doctor({
     ],
     ProxyAuth: [
       t('代理认证', 'Proxy authentication'),
-      t('重新保存代理凭据后测活。', 'Save credentials again and test the profile.'),
+      t('重新保存代理账号和密码后再测。', 'Save credentials again and test the profile.'),
     ],
     TunnelConnect: [
-      t('目标隧道', 'Tunnel'),
+      t('连接目标服务', 'Tunnel'),
       t('检查目标地址、出口与 CONNECT 权限。', 'Check destination, egress and CONNECT permissions.'),
     ],
     TargetTls: [
       t('目标证书', 'Target TLS'),
-      t('检查时钟、证书名称、信任链和 HTTPS 拦截。', 'Check clock, hostname, trust chain and TLS interception.'),
+      t(
+        '检查时钟、证书名称、信任链和 HTTPS 拦截。',
+        'Check clock, hostname, trust chain and TLS interception.',
+      ),
     ],
     HttpReachability: ['HTTP', t('检查服务状态与访问权限。', 'Check service availability and access.')],
   }
@@ -95,8 +98,11 @@ export function Doctor({
       '证书链校验失败，请核对系统时钟与受信任的签发机构。',
       'Certificate chain rejected. Check the clock and trusted issuers.',
     ),
-    AuthenticationRequired: t('通路可达，服务要求鉴权。', 'Reachable. Service authentication required.'),
-    AccessDenied: t('服务端拒绝，请核对权限与服务地区。', 'Access denied. Verify permissions and service region.'),
+    AuthenticationRequired: t('已连上服务，需要登录。', 'Reachable. Service authentication required.'),
+    AccessDenied: t(
+      '服务端拒绝，请核对权限与服务地区。',
+      'Access denied. Verify permissions and service region.',
+    ),
     RateLimited: t('请求受限，请稍后重试。', 'Rate limited. Retry later.'),
     ServerError: t('服务端异常，请稍后检查服务状态。', 'Server error. Check service status later.'),
   }
@@ -117,8 +123,8 @@ export function Doctor({
         <p>
           {config.settings.uiPreferences.personaMode === 'Guardian'
             ? t(
-                '我只用所选出口发送 HEAD，不读取登录文件，也不消耗 Token。',
-                'I’ll send HEAD through this route without reading sign-in files or using tokens.',
+                '我只用所选出口检查服务能否连通，不读取登录文件，也不消耗 Token。',
+                'I’ll check reachability on this route without reading sign-in files or using tokens.',
               )
             : t(
                 '独立测试所选出口。仅发送 HEAD，不读取登录文件，不消耗 Token。',
@@ -153,8 +159,12 @@ export function Doctor({
         </div>
         <div className="row">
           {byApp ? (
-            <select aria-label={t('应用通道', 'App channel')} value={key} onChange={(e) => target(e.target.value)}>
-              <option value="global">{t('共享桥', 'Shared bridge')}</option>
+            <select
+              aria-label={t('应用通道', 'App channel')}
+              value={key}
+              onChange={(e) => target(e.target.value)}
+            >
+              <option value="global">{t('共享通道', 'Shared channel')}</option>
               {channels.map((c) => (
                 <option key={c.appKey} value={c.appKey}>
                   {c.displayName} · {c.effectiveProfileName}
@@ -232,7 +242,8 @@ export function Doctor({
           <p>
             {t('最近报告', 'Last report')} ·{' '}
             {report.appKey
-              ? (channels.find((c) => c.appKey === report.appKey)?.displayName ?? t('共享桥', 'Shared bridge'))
+              ? (channels.find((c) => c.appKey === report.appKey)?.displayName ??
+                t('共享通道', 'Shared channel'))
               : t('代理节点', 'Profile')}{' '}
             · {new Date(report.checkedAt).toLocaleString()} ·{' '}
             {config.settings.profiles.find((p) => p.id === report.profileId)?.name ?? '—'} ·{' '}
@@ -245,7 +256,8 @@ export function Doctor({
               const issue = v.endpoints
                 .flatMap((e) => e.steps)
                 .find((s) => s.layer === layer && s.state === v.overallState)
-              const tone = v.overallState === 'Failed' ? 'urgent' : v.overallState === 'Passed' ? 'good' : 'warn'
+              const tone =
+                v.overallState === 'Failed' ? 'urgent' : v.overallState === 'Passed' ? 'good' : 'warn'
               const skipped = v.endpoints.some((e) => e.steps.some((s) => s.state === 'Skipped'))
               return (
                 <section key={v.vendor} className="card stack vendor">
@@ -272,7 +284,8 @@ export function Doctor({
                     {layer ? (
                       <>
                         {issue?.httpStatus && 'HTTP ' + issue.httpStatus + ' · '}
-                        {issue?.errorCode ?? issue?.detail} · {(issue && tips[issue.detail]) || layers[layer][1]}
+                        {issue?.errorCode ?? issue?.detail} ·{' '}
+                        {(issue && tips[issue.detail]) || layers[layer][1]}
                       </>
                     ) : (
                       t(

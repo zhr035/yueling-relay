@@ -1,3 +1,4 @@
+import { samplePurity, previewUpdates } from './previewWave'
 import type {
   Config,
   Methods,
@@ -57,8 +58,15 @@ export function createPreview(initial: Config, fresh = false) {
   const apps = () => installations(s.customInstallations.includes(custom))
   s.profiles.push(
     { id: 'tokyo', name: 'Tokyo Edge', protocol: 'Https', host: '198.51.100.24', port: 8443, notes: '' },
-    { id: 'sg', name: 'Singapore Low-Latency', protocol: 'Socks5', host: '203.0.113.18', port: 1080, notes: '' },
-    { id: 'local', name: 'Local Clash', protocol: 'Http', host: '127.0.0.1', port: 7890, notes: '' },
+    {
+      id: 'sg',
+      name: 'Singapore Low-Latency',
+      protocol: 'Socks5',
+      host: '203.0.113.18',
+      port: 1080,
+      notes: '',
+    },
+    { id: 'local', name: 'Local Clash', protocol: 'Http', host: 'localhost', port: 7890, notes: '' },
   )
   s.activeProfileId = 'tokyo'
   s.cagePolicy.enabled = true
@@ -99,7 +107,7 @@ export function createPreview(initial: Config, fresh = false) {
   )
   const bypass = new Set<string>()
   let online = !fresh
-  const globalAddress = () => (online ? '127.0.0.1:52160' : null)
+  const globalAddress = () => (online ? 'localhost:52160' : null)
   const active: Connection[] = [],
     recent: Connection[] = []
   const laneConfig = (key: string) => s.clientChannels.find((c) => c.appKey === key)
@@ -138,7 +146,7 @@ export function createPreview(initial: Config, fresh = false) {
     const rows = snapshot(key),
       node = profile(key)
     const address =
-      key === 'global' ? globalAddress() : '127.0.0.1:' + (53210 + apps().findIndex((a) => a.appKey === key))
+      key === 'global' ? globalAddress() : 'localhost:' + (53210 + apps().findIndex((a) => a.appKey === key))
     return {
       generation: gen(key),
       activeProfileId: node.id,
@@ -276,6 +284,7 @@ export function createPreview(initial: Config, fresh = false) {
   const backups = new Map<string, { info: Backup; data: Config['settings'] }>()
   function sanitized() {
     const data = structuredClone(s)
+    data.hasIpPurityApiKey = false
     for (const p of data.profiles) {
       p.hasCredential = false
       delete p.usernameHint
@@ -296,6 +305,8 @@ export function createPreview(initial: Config, fresh = false) {
   if (!fresh) exported.profiles[1].authType = 'Basic'
   let pending: { token: string; data: Config['settings'] } | undefined
   let report: Report | undefined
+  const snapshotTime = Date.now()
+  const updates = previewUpdates()
   return function simulate(method: keyof Methods, params: unknown) {
     const p = (params ?? {}) as Draft & {
       appKey?: string
@@ -313,6 +324,7 @@ export function createPreview(initial: Config, fresh = false) {
     if (
       key !== undefined &&
       method !== 'diagnostics.run' &&
+      method !== 'purity.check' &&
       key !== 'global' &&
       !['channels.save', 'channels.delete', 'channels.activate'].includes(method) &&
       !laneConfig(key)?.isolateBridge
@@ -320,22 +332,74 @@ export function createPreview(initial: Config, fresh = false) {
       throw Error('YL1001')
     switch (method) {
       case 'system.getBootstrap':
-        return { version: version.version, app: 'YueLing Relay', bridge: status(), config, hotkeyConflict: false }
+        return {
+          update: updates.latest,
+          version: version.version,
+          app: 'YueLing Relay',
+          bridge: status(),
+          config,
+          hotkeyConflict: false,
+        }
       case 'system.getVersionInfo':
         return version
-      case 'system.checkUpdate':
-        return {
-          currentVersion: version.version,
-          latestVersion: '2.1.1',
-          hasUpdate: true,
-          releaseUrl: 'https://github.com/zhr035/yueling-relay/releases',
-          publishedAtUtc: now(),
-          summary:
-            s.uiPreferences.language === 'zh-CN'
-              ? '预览 · 改进通道刷新体验'
-              : 'Preview · Smoother channel refresh',
-          error: null,
+      case 'purity.check': {
+        const channel = channels().find((c) => c.appKey === key)
+        if (key && key !== 'global' && !channel) throw Error('YL1001')
+        const id = key ? (channel?.effectiveProfileId ?? s.activeProfileId) : (p.profileId ?? s.activeProfileId)
+        const profile = s.profiles.find((x) => x.id === id)
+        if (!profile) throw Error('YL1001')
+        return samplePurity(profile, key ?? null, s.hasIpPurityApiKey)
+      }
+      case 'purity.setApiKey': {
+        const input = params as Methods['purity.setApiKey'][0]
+        if (
+          input.clear
+            ? 'apiKey' in input
+            : !input.apiKey?.trim() || input.apiKey.length > 512 || /[\p{Cc}]/u.test(input.apiKey)
+        )
+          throw Error('YL1001')
+        s.hasIpPurityApiKey = !input.clear
+        return config
+      }
+      case 'updates.savePreferences': {
+        const pref = params as Methods['updates.savePreferences'][0]
+        if (pref.mirrorPreset === 'Custom' && !pref.customMirrorPrefix) throw Error('YL1001')
+        if (pref.customMirrorPrefix) {
+          const url = URL.parse(pref.customMirrorPrefix)
+          if (
+            pref.customMirrorPrefix.length > 128 ||
+            url?.protocol !== 'https:' ||
+            url.username ||
+            url.password ||
+            url.search ||
+            url.hash ||
+            url.hostname === 'localhost'
+          )
+            throw Error('YL1001')
         }
+        s.updatePreferences = structuredClone(pref)
+        return config
+      }
+      case 'updates.check':
+      case 'system.checkUpdate':
+        return updates.check(
+          (params as Methods['updates.check'][0])?.routeMode ?? s.updatePreferences.routeMode,
+          s.uiPreferences.language === 'en-US',
+        )
+      case 'updates.download':
+        return updates.download(
+          s.updatePreferences,
+          (params as Methods['updates.download'][0])?.assetKind === 'Portable',
+          s.uiPreferences.language === 'en-US',
+        )
+      case 'updates.status':
+        return updates.status()
+      case 'updates.cancel':
+        return updates.cancel()
+      case 'updates.apply':
+        return updates.apply()
+      case 'shell.openUpdatesDir':
+        return true
       case 'config.exportBackup': {
         exported = sanitized()
         const fileName = p.toBackupDir ? backup('backup') : 'yueling-demo.json'
@@ -478,7 +542,9 @@ export function createPreview(initial: Config, fresh = false) {
       case 'launch.start':
       case 'launch.startCli': {
         const app = apps().find((a) =>
-          p.target ? (a.appUserModelId ?? a.executable) === p.target : a.isCli === (method === 'launch.startCli'),
+          p.target
+            ? (a.appUserModelId ?? a.executable) === p.target
+            : a.isCli === (method === 'launch.startCli'),
         )
         if (!app) throw Error('YL3003')
         const k = app.appKey,
@@ -536,7 +602,7 @@ export function createPreview(initial: Config, fresh = false) {
           '[Preview] diagnostics.run · ProxyAuth/YL3010',
         ]
       case 'usage.scan':
-        return scanUsage(s)
+        return scanUsage(s, snapshotTime)
       case 'subscriptions.renew':
       case 'subscriptions.save':
       case 'subscriptions.setLifecycle':
@@ -561,7 +627,7 @@ export function createPreview(initial: Config, fresh = false) {
       case 'profiles.scanLocal':
         return [
           {
-            host: '127.0.0.1',
+            host: 'localhost',
             port: 7897,
             suggestedProtocol: 'Http',
             clientHint: 'Clash Verge',
@@ -671,7 +737,9 @@ export function createPreview(initial: Config, fresh = false) {
         sync()
         break
       case 'failover.health':
-        return Object.fromEntries(s.profiles.map((x) => [x.id, { state: 'Healthy', failures: 0, observed: true }]))
+        return Object.fromEntries(
+          s.profiles.map((x) => [x.id, { state: 'Healthy', failures: 0, observed: true }]),
+        )
 
       case 'env.repairPreview':
       case 'env.repairTransactions':

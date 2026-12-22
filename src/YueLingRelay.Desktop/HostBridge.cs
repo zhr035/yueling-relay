@@ -24,7 +24,8 @@ public sealed partial class HostBridge(IProxyBridge bridge, IInstallationDiscove
     ICredentialStore? credentials = null, UpstreamHandshakeTester? tester = null, string? root = null,
     Func<Hotkeys, Task>? applyHotkeys = null, TransactionalEnvironmentRepairer? repairer = null,
     CageSentinel? sentinel = null, LocalAiUsageScanner? scanner = null, AppBridgePool? pool = null,
-    IProcessLauncher? launcher = null, ReleaseUpdateChecker? updates = null)
+    IProcessLauncher? launcher = null, ReleaseUpdateChecker? updates = null,
+    IpPurityChecker? purity = null, UpdateInstallerService? installer = null, Action? onUpdateLaunched = null)
 {
     private static readonly JsonSerializerOptions Json = new()
     {
@@ -50,7 +51,7 @@ public sealed partial class HostBridge(IProxyBridge bridge, IInstallationDiscove
     private RepairPreview[] preview = [];
     public bool HotkeyConflict { get; set; }
 
-    private sealed record UpdatePreferences(Theme Theme, string Language, PersonaMode PersonaMode,
+    private sealed record UiUpdatePreferences(Theme Theme, string Language, PersonaMode PersonaMode,
         bool MinimizeToTrayOnClose, Hotkeys? Hotkeys = null,
         string? BudgetCurrency = null, bool? OnboardingCompleted = null);
     private sealed record PartialPreferences(Hotkeys? Hotkeys = null, string? BudgetCurrency = null, bool? OnboardingCompleted = null);
@@ -107,10 +108,12 @@ public sealed partial class HostBridge(IProxyBridge bridge, IInstallationDiscove
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
             deadline.CancelAfter(TimeSpan.FromSeconds(request.Method is "discovery.pickExecutable" or "config.exportBackup" or "config.importPreview" ? 180 : request.Method.StartsWith("launch.", StringComparison.Ordinal)
                 || request.Method.StartsWith("channels.", StringComparison.Ordinal) || request.Method.StartsWith("cage.", StringComparison.Ordinal) || request.Method == "usage.scan" ? 110 :
-                request.Method == "diagnostics.run" ? 60 : 15));
+                request.Method is "diagnostics.run" or "purity.check" or "updates.apply" ? 60 :
+                request.Method == "updates.check" ? 30 : 15));
             var ct = deadline.Token;
             object value;
-            if (request.Method is "system.checkUpdate" or "channels.panicTrip" or "cage.panicTrip" or "cage.status" or "usage.scan" or "diagnostics.run" or "bridge.connections" or "profiles.testHandshake" or "bridge.closeConnection" or "bridge.reconnectOld")
+            if (request.Method is "system.checkUpdate" or "updates.check" or "updates.cancel" or "updates.status" or
+                "purity.check" or "channels.panicTrip" or "cage.panicTrip" or "cage.status" or "usage.scan" or "diagnostics.run" or "bridge.connections" or "profiles.testHandshake" or "bridge.closeConnection" or "bridge.reconnectOld")
                 value = await ExecuteAsync(request, ct);
             else if (request.Method == "bridge.status")
             {
@@ -123,7 +126,7 @@ public sealed partial class HostBridge(IProxyBridge bridge, IInstallationDiscove
                 try { value = await ExecuteAsync(request, ct); }
                 finally { operations.Release(); }
             }
-            if (request.Method is not ("channels.list" or "cage.status" or "usage.scan" or "bridge.connections" or "bridge.status" or "settings.get" or "logs.recent" or "failover.health"))
+            if (request.Method is not ("updates.status" or "channels.list" or "cage.status" or "usage.scan" or "bridge.connections" or "bridge.status" or "settings.get" or "logs.recent" or "failover.health"))
                 Logs.Append(value switch
                 {
                     RepairSummary tx => $"{request.Method} {tx.State} conflicts={tx.Conflicts.Length}",
@@ -273,6 +276,12 @@ public sealed partial class HostBridge(IProxyBridge bridge, IInstallationDiscove
             case "window.hideToTray": Empty(p); await Desktop.HideAsync(ct); return true;
             case "launch.createShortcut": Empty(p); Desktop.CreateShortcut(); return true;
             case "logs.recent": Empty(p); return Logs.Recent();
+            case "updates.status": Empty(p); return Installer.Status;
+            case "updates.cancel": Empty(p); return Installer.Cancel();
+            case "updates.apply":
+                var apply = p.ValueKind == JsonValueKind.Undefined ? new ApplyUpdate() : Args<ApplyUpdate>();
+                return await Installer.ApplyUpdateAsync(apply.Silent, ct);
+            case "shell.openUpdatesDir": Empty(p); return Installer.OpenDirectory(Desktop.OpenFolder);
             case "shell.openLogsDir":
             case "shell.openReportsDir":
                 Empty(p);
@@ -324,7 +333,28 @@ public sealed partial class HostBridge(IProxyBridge bridge, IInstallationDiscove
                 await bridges.SyncChannelAsync(remaining.Settings, deleteKey!, SwitchMode.Graceful);
                 return remaining;
             case "system.getVersionInfo": Empty(p); return VersionInfo.Current;
-            case "system.checkUpdate": Empty(p); return await (updates ?? new()).CheckAsync(ct);
+            case "purity.setApiKey":
+                var secret = Args<PurityKey>();
+                if (secret.Clear ? secret.ApiKey != null : string.IsNullOrWhiteSpace(secret.ApiKey) ||
+                    secret.ApiKey.Length > 512 || secret.ApiKey.Any(char.IsControl)) throw new JsonException();
+                return await PersistAsync(settings with { HasIpPurityApiKey = !secret.Clear }, Profile.PurityCredentialId,
+                    secret.Clear ? null : new ProxyCredential("ipapi.is", secret.ApiKey!), ct);
+            case "purity.check":
+                return await CheckPurityAsync(settings, p.ValueKind == JsonValueKind.Undefined ? new() : Args<PurityTarget>(), ct);
+            case "updates.savePreferences":
+                var preferences = Args<UpdatePreferences>();
+                preferences.Validate();
+                return await Change(s => s with { UpdatePreferences = preferences });
+            case "system.checkUpdate":
+            case "updates.check":
+                var check = p.ValueKind == JsonValueKind.Undefined ? new CheckUpdate() : Args<CheckUpdate>();
+                return await Installer.CheckAsync(settings.UpdatePreferences with
+                    { RouteMode = check.RouteMode ?? settings.UpdatePreferences.RouteMode }, UpdateEndpoint(), ct);
+            case "updates.download":
+                var download = p.ValueKind == JsonValueKind.Undefined ? new DownloadUpdate() : Args<DownloadUpdate>();
+                ct.ThrowIfCancellationRequested();
+                _ = Installer.DownloadAsync(settings.UpdatePreferences, UpdateEndpoint(), download.AssetKind);
+                return Installer.Status;
             case "config.exportBackup":
                 var options = p.ValueKind == JsonValueKind.Undefined ? new ExportOptions() : Args<ExportOptions>();
                 string? destination;
@@ -351,11 +381,11 @@ public sealed partial class HostBridge(IProxyBridge bridge, IInstallationDiscove
                 var restored = await Backups.RestoreBackupAsync(Args<RestoreOptions>("fileName").FileName, ct);
                 await SyncAsync(restored.Config.Settings);
                 return new { restored.Config, previousBackupFile = restored.RollbackBackupFile };
-            case "system.getBootstrap": Empty(p); return new { app = "YueLing Relay", version = VersionInfo.CurrentVersion, bridge = bridge.Status, config = result, hotkeyConflict = HotkeyConflict };
+            case "system.getBootstrap": Empty(p); return new { app = "YueLing Relay", version = VersionInfo.CurrentVersion, update = Installer.Latest, bridge = bridge.Status, config = result, hotkeyConflict = HotkeyConflict };
             case "settings.get": Empty(p); return result;
             case "settings.update":
                 var ui = settings.UiPreferences;
-                UpdatePreferences args;
+                UiUpdatePreferences args;
                 if (p.ValueKind == JsonValueKind.Object && !p.TryGetProperty("theme", out _))
                 {
                     var patch = Args<PartialPreferences>();
@@ -363,7 +393,7 @@ public sealed partial class HostBridge(IProxyBridge bridge, IInstallationDiscove
                     args = new(ui.Theme, ui.Language, ui.PersonaMode, ui.MinimizeToTrayOnClose, patch.Hotkeys,
                         patch.BudgetCurrency, patch.OnboardingCompleted);
                 }
-                else args = Args<UpdatePreferences>("theme", "language", "personaMode", "minimizeToTrayOnClose");
+                else args = Args<UiUpdatePreferences>("theme", "language", "personaMode", "minimizeToTrayOnClose");
                 var updated = settings with { UiPreferences = new(args.Theme, args.Language, args.PersonaMode,
                     args.MinimizeToTrayOnClose, args.BudgetCurrency ?? ui.BudgetCurrency,
                     args.OnboardingCompleted ?? ui.OnboardingCompleted), Hotkeys = args.Hotkeys ?? settings.Hotkeys };

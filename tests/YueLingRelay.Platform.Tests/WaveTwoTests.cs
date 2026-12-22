@@ -597,7 +597,7 @@ public sealed class WaveTwoTests : IDisposable
         var store = new AtomicSettingsStore(root.FullName);
         await using var pool = new AppBridgePool();
         var host = new HostBridge(pool.GlobalBridge, new InstallationDiscovery(), new WindowsEnvironmentInspector(new MemoryEnvironment()),
-            store, pool: pool, scanner: Scanner, updates: new(new Handler("v2.1.1")));
+            store, pool: pool, scanner: Scanner, updates: new(new Handler("v2.2.1")));
         async Task<JsonElement> Call(string method, object? args = null)
         {
             var request = JsonSerializer.Serialize(new { jsonrpc = "2.0", id = 1, method, @params = args ?? new { } });
@@ -605,8 +605,8 @@ public sealed class WaveTwoTests : IDisposable
             Assert.False(reply.TryGetProperty("error", out _), reply.ToString());
             return reply.GetProperty("result");
         }
-        Assert.Equal("2.1.0", (await Call("system.getBootstrap")).GetProperty("version").GetString());
-        Assert.Equal(3, (await Call("system.getVersionInfo")).GetProperty("changelog").GetArrayLength());
+        Assert.Equal("2.2.0", (await Call("system.getBootstrap")).GetProperty("version").GetString());
+        Assert.Equal(4, (await Call("system.getVersionInfo")).GetProperty("changelog").GetArrayLength());
         Assert.True((await Call("system.checkUpdate")).GetProperty("hasUpdate").GetBoolean());
         await Call("settings.update", new { budgetCurrency = "CNY", onboardingCompleted = true });
         await Call("subscriptions.save", new { id = "one", vendor = "Claude", name = "One", planTier = "Pro",
@@ -647,7 +647,7 @@ public sealed class WaveTwoTests : IDisposable
         {
             Assert.Equal("https://api.github.com/repos/zhr035/yueling-relay/releases/latest", request.RequestUri!.AbsoluteUri);
             Assert.Equal(HttpMethod.Get, request.Method);
-            Assert.Equal("YueLingRelay/2.1.0", request.Headers.UserAgent.ToString());
+            Assert.Equal("YueLingRelay/2.2.0", request.Headers.UserAgent.ToString());
             Assert.Equal("application/vnd.github+json", request.Headers.Accept.ToString());
             if (version == "timeout") throw new TaskCanceledException();
             if (version == "offline") throw new HttpRequestException();

@@ -49,6 +49,7 @@ public sealed class ConfigBackupService(AtomicSettingsStore store, string? root 
             data.ClientChannels?.Any(c => c is { IsolateBridge: false } && (c.ProfileId != null || !c.CageGuardEnabled)) == true) throw Unsafe();
         return AtomicSettingsStore.Validate(data with
         {
+            HasIpPurityApiKey = false,
             Profiles = [.. data.Profiles.Select(p => p with { HasCredential = false, UsernameHint = null })]
         });
     }
@@ -60,6 +61,7 @@ public sealed class ConfigBackupService(AtomicSettingsStore store, string? root 
             case JsonValueKind.Object:
                 foreach (var prop in item.EnumerateObject())
                 {
+                    if (prop.Name == "hasIpPurityApiKey" && prop.Value.ValueKind == JsonValueKind.False) continue;
                     if (prop.Name is not ("containsCredentials" or "hasCredential" or "monthlyTokenBudget") &&
                         Regex.IsMatch(prop.Name, "password|passwd|secret|token|credential|api.?key|authorization",
                             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)) throw Unsafe();

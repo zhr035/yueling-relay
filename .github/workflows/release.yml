@@ -33,34 +33,39 @@ jobs:
       - shell: powershell
         run: .\eng\test.ps1
       - shell: powershell
-        run: .\eng\publish.ps1
+        run: .\eng\publish.ps1 -RequireInstaller
       - name: Verify release files before attestation
         shell: powershell
         working-directory: artifacts/release
         run: |
-          $expected = "YueLingRelay-$env:GITHUB_REF_NAME-win-x64-portable.zip"
-          $zips = @(Get-ChildItem -File -Filter '*.zip')
-          if ($zips.Count -ne 1 -or $zips[0].Name -cne $expected -or $zips[0].Length -eq 0) {
-            throw 'Expected exactly one non-empty portable ZIP matching the release tag'
+          $expectedSetup = "YueLingRelay-$env:GITHUB_REF_NAME-win-x64-Setup.exe"
+          $expectedZip = "YueLingRelay-$env:GITHUB_REF_NAME-win-x64-portable.zip"
+          $files = @(Get-ChildItem -File -Force)
+          if ($files.Count -ne 3) { throw 'Expected exactly three release files' }
+          foreach ($name in @($expectedSetup, $expectedZip, 'SHA256SUMS.txt')) {
+              $match = @($files | Where-Object { $_.Name -ceq $name })
+              if ($match.Count -ne 1 -or $match[0].Length -le 0 -or $match[0].Length -gt 200MB -or
+                  ($match[0].Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                  throw "Missing or invalid release file: $name"
+              }
           }
-          $manifest = Get-Item -LiteralPath SHA256SUMS.txt -ErrorAction Stop
-          if ($manifest.PSIsContainer -or $manifest.Name -cne 'SHA256SUMS.txt' -or $manifest.Length -eq 0) {
-            throw 'Expected a non-empty SHA256SUMS.txt'
-          }
-          $hash = (Get-FileHash -LiteralPath $expected -Algorithm SHA256).Hash.ToLowerInvariant()
+          $setupHash = (Get-FileHash -LiteralPath $expectedSetup -Algorithm SHA256).Hash.ToLowerInvariant()
+          $zipHash = (Get-FileHash -LiteralPath $expectedZip -Algorithm SHA256).Hash.ToLowerInvariant()
           $lines = @(Get-Content -LiteralPath SHA256SUMS.txt -Encoding ASCII)
-          if ($lines.Count -ne 1 -or $lines[0] -cne "$hash  $expected") {
-            throw 'Invalid SHA256SUMS.txt or checksum mismatch'
+          if ($lines.Count -ne 2 -or $lines[0] -cne "$setupHash  $expectedSetup" -or $lines[1] -cne "$zipHash  $expectedZip") {
+              throw 'Invalid SHA256SUMS.txt or checksum mismatch'
           }
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |
+            artifacts/release/YueLingRelay-${{ github.ref_name }}-win-x64-Setup.exe
             artifacts/release/YueLingRelay-${{ github.ref_name }}-win-x64-portable.zip
             artifacts/release/SHA256SUMS.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: portable
+          name: release-assets
           path: |
+            artifacts/release/YueLingRelay-${{ github.ref_name }}-win-x64-Setup.exe
             artifacts/release/YueLingRelay-${{ github.ref_name }}-win-x64-portable.zip
             artifacts/release/SHA256SUMS.txt
           if-no-files-found: error
@@ -73,25 +78,28 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: portable
+          name: release-assets
           path: release
       - name: Recheck downloaded files before drafting
         shell: powershell
         working-directory: release
         run: |
-          $expected = "YueLingRelay-$env:GITHUB_REF_NAME-win-x64-portable.zip"
-          $zips = @(Get-ChildItem -File -Filter '*.zip')
-          if ($zips.Count -ne 1 -or $zips[0].Name -cne $expected -or $zips[0].Length -eq 0) {
-            throw 'Expected exactly one non-empty portable ZIP matching the release tag'
+          $expectedSetup = "YueLingRelay-$env:GITHUB_REF_NAME-win-x64-Setup.exe"
+          $expectedZip = "YueLingRelay-$env:GITHUB_REF_NAME-win-x64-portable.zip"
+          $files = @(Get-ChildItem -File -Force)
+          if ($files.Count -ne 3) { throw 'Expected exactly three release files' }
+          foreach ($name in @($expectedSetup, $expectedZip, 'SHA256SUMS.txt')) {
+              $match = @($files | Where-Object { $_.Name -ceq $name })
+              if ($match.Count -ne 1 -or $match[0].Length -le 0 -or $match[0].Length -gt 200MB -or
+                  ($match[0].Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                  throw "Missing or invalid release file: $name"
+              }
           }
-          $manifest = Get-Item -LiteralPath SHA256SUMS.txt -ErrorAction Stop
-          if ($manifest.PSIsContainer -or $manifest.Name -cne 'SHA256SUMS.txt' -or $manifest.Length -eq 0) {
-            throw 'Expected a non-empty SHA256SUMS.txt'
-          }
-          $hash = (Get-FileHash -LiteralPath $expected -Algorithm SHA256).Hash.ToLowerInvariant()
+          $setupHash = (Get-FileHash -LiteralPath $expectedSetup -Algorithm SHA256).Hash.ToLowerInvariant()
+          $zipHash = (Get-FileHash -LiteralPath $expectedZip -Algorithm SHA256).Hash.ToLowerInvariant()
           $lines = @(Get-Content -LiteralPath SHA256SUMS.txt -Encoding ASCII)
-          if ($lines.Count -ne 1 -or $lines[0] -cne "$hash  $expected") {
-            throw 'Invalid SHA256SUMS.txt or checksum mismatch'
+          if ($lines.Count -ne 2 -or $lines[0] -cne "$setupHash  $expectedSetup" -or $lines[1] -cne "$zipHash  $expectedZip") {
+              throw 'Invalid SHA256SUMS.txt or checksum mismatch'
           }
       - name: Create draft for manual review
         shell: powershell
@@ -99,22 +107,41 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          $setup = "YueLingRelay-$env:GITHUB_REF_NAME-win-x64-Setup.exe"
           $zip = "YueLingRelay-$env:GITHUB_REF_NAME-win-x64-portable.zip"
-          $notes = @(
-            '## Verify the portable download'
-            'Download both files into one directory. Stop if either check fails.'
-            ''
-            '```powershell'
-            ('$file = ''{0}''' -f $zip)
-            '$hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $file -ErrorAction Stop).Hash.ToLowerInvariant()'
-            'if ((Get-Content SHA256SUMS.txt -Raw -ErrorAction Stop).TrimEnd() -cne "$hash  $file") { throw "SHA256 mismatch" }'
-            ('gh attestation verify $file --repo {0} --source-ref refs/tags/{1}' -f $env:GITHUB_REPOSITORY, $env:GITHUB_REF_NAME)
-            '```'
-            ''
-            '**Upgrade** — Export a credential-free backup first. Exit via the tray and extract into a new folder.'
-            '**Rollback** — Exit the new version, restore compatible settings and run the previous portable build. Re-enter proxy credentials after import. Leave system proxy settings unchanged.'
-            ''
-          )
+          $notes = @'
+          ## Windows x64
+
+          - **推荐安装版 Setup.exe** · 双击安装，无需管理员权限。以后在「进阶工具 → 设置与更新」下载并确认安装。
+          - **绿色便携版 portable.zip** · 完整解压到新目录，运行 YueLingRelay.Desktop.exe。
+
+          **升级**　先导出无凭据备份，保存工作，手动升级前从托盘退出旧版。安装包可原地覆盖，两版共享当前用户数据。
+          **回滚**　备份并退出新版，使用已验证的旧便携版与对应版本的配置。导入无凭据备份后重新填写凭据。
+
+          ## 校验 SHA-256 和 GitHub 构建来源
+
+          把三个文件放在同一目录，用已配置 GitHub CLI 的 PowerShell 执行。任一检查失败请停止安装或解压。
+
+          ```powershell
+          $ErrorActionPreference = 'Stop'
+          $tag = '__TAG__'
+          $repo = '__REPO__'
+          $setup = "YueLingRelay-$tag-win-x64-Setup.exe"
+          $zip = "YueLingRelay-$tag-win-x64-portable.zip"
+          $setupHash = (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash.ToLowerInvariant()
+          $zipHash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          $lines = @(Get-Content -LiteralPath SHA256SUMS.txt -Encoding ASCII)
+          if ($lines.Count -ne 2 -or $lines[0] -cne "$setupHash  $setup" -or $lines[1] -cne "$zipHash  $zip") {
+              throw 'SHA256 mismatch'
+          }
+          foreach ($asset in @($setup, $zip, 'SHA256SUMS.txt')) {
+              gh attestation verify $asset --repo $repo --source-ref "refs/tags/$tag" --signer-workflow "$repo/.github/workflows/release.yml"
+              if ($LASTEXITCODE -ne 0) { throw "Provenance verification failed for $asset" }
+          }
+          ```
+
+          '@
           $file = Join-Path $env:RUNNER_TEMP 'release-notes.md'
-          [IO.File]::WriteAllLines($file, $notes, [Text.UTF8Encoding]::new($false))
-          gh release create "$env:GITHUB_REF_NAME" "$zip" SHA256SUMS.txt --repo "$env:GITHUB_REPOSITORY" --draft --verify-tag --generate-notes --notes-file "$file"
+          $notes = $notes.Replace('__TAG__', $env:GITHUB_REF_NAME).Replace('__REPO__', $env:GITHUB_REPOSITORY)
+          [IO.File]::WriteAllText($file, $notes, [Text.UTF8Encoding]::new($false))
+          gh release create "$env:GITHUB_REF_NAME" "$setup" "$zip" SHA256SUMS.txt --repo "$env:GITHUB_REPOSITORY" --draft --verify-tag --generate-notes --notes-file "$file"

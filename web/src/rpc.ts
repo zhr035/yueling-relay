@@ -33,6 +33,7 @@ export type ErrorCode =
   | 'YL3021'
   | 'YL4002'
   | 'YL4102'
+  | 'YL4104'
   | 'YL3999'
 export type Vendor = 'Codex' | 'Claude' | 'Antigravity' | 'Gemini' | 'Cursor' | 'Custom'
 export type Scope = 'All' | Exclude<Vendor, 'Custom'>
@@ -411,6 +412,8 @@ export type Usage = {
 }
 export type Config = {
   settings: {
+    hasIpPurityApiKey: boolean
+    updatePreferences: ReleasePreferences
     schemaVersion: number
     clientChannels: ChannelConfig[]
     cagePolicy: Policy
@@ -459,7 +462,88 @@ export type VersionInfo = {
   rollbackNoteZh: string
   rollbackNoteEn: string
 }
-export type UpdateResult = {
+export type WaveAErrorCode = ErrorCode | 'YL4104'
+export type IpNetworkType = 'Unknown' | 'Residential' | 'Isp' | 'Mobile' | 'Business' | 'Datacenter'
+export type IpPurityGrade = 'Unknown' | 'Clean' | 'Good' | 'Moderate' | 'HighRisk'
+export type AiAvailabilityState =
+  | 'Unknown'
+  | 'Available'
+  | 'RegionRestricted'
+  | 'RateLimited'
+  | 'Blocked'
+  | 'Unreachable'
+
+export type AiAvailabilityCheck = {
+  vendor: Exclude<Vendor, 'Custom'>
+  displayName: string
+  state: AiAvailabilityState
+  httpStatus: number | null
+  edgeLoc: string | null
+  edgeColo: string | null
+  latencyMs: number
+  summary: string
+}
+
+export type IpPurityReport = {
+  profileId: string
+  profileName: string
+  appKey: string | null
+  exitIp: string | null
+  countryCode: string | null
+  countryName: string | null
+  region: string | null
+  city: string | null
+  asn: string | null
+  organization: string | null
+  networkType: IpNetworkType
+  isResidential: boolean | null
+  isHosting: boolean | null
+  isProxyOrVpn: boolean | null
+  isTor: boolean | null
+  isAbuser: boolean | null
+  riskScore: number | null
+  purityScore: number | null
+  grade: IpPurityGrade
+  providerSource: string
+  hasDeepIntel: boolean
+  cloudflareExitIp: string | null
+  cloudflareLoc: string | null
+  cloudflareColo: string | null
+  routeConsistent: boolean | null
+  services: AiAvailabilityCheck[]
+  checkedAtUtc: string
+  error: string | null
+  disclaimer: string
+}
+
+export type UpdateRouteMode = 'ProxyFirst' | 'DirectGitHub' | 'Mirror'
+export type UpdateMirrorPreset = 'GhFast' | 'GhProxy' | 'Custom'
+export type UpdateDownloadStage =
+  | 'Idle'
+  | 'Checking'
+  | 'Downloading'
+  | 'Verifying'
+  | 'ReadyToInstall'
+  | 'Launching'
+  | 'Failed'
+  | 'Cancelled'
+
+// 现有 UpdatePreferences 是 UI 偏好补丁。单独命名更新线路偏好。
+export type ReleasePreferences = {
+  routeMode: UpdateRouteMode
+  mirrorPreset: UpdateMirrorPreset
+  customMirrorPrefix: string | null
+  autoCheckOnStartup: boolean
+}
+
+export type SettingsResult = Config & {
+  settings: {
+    hasIpPurityApiKey: boolean
+    updatePreferences: ReleasePreferences
+  }
+}
+
+export type UpdateCheckResult = {
   currentVersion: string
   latestVersion: string | null
   hasUpdate: boolean
@@ -467,7 +551,58 @@ export type UpdateResult = {
   publishedAtUtc: string | null
   summary: string | null
   error: string | null
+  routeUsed: string | null
+  installerAssetName: string | null
+  installerDownloadUrl: string | null
+  installerSizeBytes: number | null
+  portableAssetName: string | null
+  portableDownloadUrl: string | null
+  checksumsDownloadUrl: string | null
+  isInstalledMode: boolean
 }
+
+export type UpdateDownloadStatus = {
+  stage: UpdateDownloadStage
+  targetVersion: string | null
+  assetName: string | null
+  routeUsed: string | null
+  downloadedBytes: number
+  totalBytes: number | null
+  progressPercent: number
+  bytesPerSecond: number
+  verifiedSha256: string | null
+  checksumSource: string | null
+  error: string | null
+  errorCode: WaveAErrorCode | null
+}
+
+type Check = [{ routeMode?: UpdateRouteMode } | undefined, UpdateCheckResult]
+type Empty = Record<string, never> | undefined
+export type WaveAMethods = {
+  'purity.check': [{ profileId?: string; appKey?: string } | undefined, IpPurityReport]
+  'purity.setApiKey': [{ apiKey: string; clear?: false } | { clear: true }, SettingsResult]
+  'updates.savePreferences': [ReleasePreferences, SettingsResult]
+  'updates.check': Check
+  'system.checkUpdate': Check
+  'updates.download': [{ assetKind?: 'Installer' | 'Portable' } | undefined, UpdateDownloadStatus]
+  'updates.status': [Empty, UpdateDownloadStatus]
+  'updates.cancel': [Empty, UpdateDownloadStatus]
+  'updates.apply': [{ silent?: boolean } | undefined, { launched: boolean; path: string }]
+  'shell.openUpdatesDir': [Empty, boolean]
+  'settings.get': [undefined, SettingsResult]
+  'system.getBootstrap': [
+    undefined,
+    {
+      app: string
+      version: string
+      hotkeyConflict: boolean
+      bridge: Status
+      config: SettingsResult
+      update: UpdateCheckResult | null
+    },
+  ]
+}
+
 export type Backup = { fileName: string; createdAtUtc: string; sizeBytes: number }
 export type ImportPreview = {
   token: string
@@ -488,7 +623,7 @@ type OptionalPrefs = Partial<Pick<Prefs, 'budgetCurrency' | 'onboardingCompleted
 type PreferencesPatch = OptionalPrefs &
   ({ budgetCurrency: string } | { onboardingCompleted: boolean } | { hotkeys: Hotkeys })
 type UpdatePreferences = Omit<Prefs, 'budgetCurrency' | 'onboardingCompleted'> & OptionalPrefs
-export type Methods = {
+export type Methods = WaveAMethods & {
   'channels.list': [undefined, Channel[]]
   'channels.save': [ChannelConfig, Changed]
   'channels.delete': [{ appKey: string }, Config]
@@ -511,7 +646,6 @@ export type Methods = {
   'config.listBackups': [undefined, Backup[]]
   'config.restoreBackup': [{ fileName: string }, { config: Config; previousBackupFile: string }]
   'system.getVersionInfo': [undefined, VersionInfo]
-  'system.checkUpdate': [undefined, UpdateResult]
   'cage.status': [undefined, Cage]
   'cage.panicTrip': [undefined, Cage]
   'cage.verifyNow': [undefined, Cage]
@@ -523,10 +657,6 @@ export type Methods = {
   'subscriptions.delete': [{ id: string }, Config]
   'subscriptions.renew': [{ id: string }, Config]
   'rules.applyMultiAiPreset': [{ targets: { vendor: string; action: string; targetId: string }[] }, Config]
-  'system.getBootstrap': [
-    undefined,
-    { app: string; version: string; hotkeyConflict: boolean; bridge: Status; config: Config },
-  ]
   'discovery.scan': [undefined, Scan]
   'discovery.pickExecutable': [undefined, { path?: string }]
   'discovery.addCustom': [{ path: string }, Config]
@@ -534,7 +664,6 @@ export type Methods = {
   'bridge.status': [undefined, Status]
   'bridge.toggle': [{ enabled: boolean }, Status]
   'env.inspect': [undefined, Snapshot]
-  'settings.get': [undefined, Config]
   'settings.update': [UpdatePreferences | PreferencesPatch, Config]
   'rules.list': [undefined, Rule[]]
   'rules.save': [Rule, Config]
@@ -618,6 +747,13 @@ export const initial: Config = {
       blockedCountries: ['CN', 'HK', 'MO', 'RU', 'KP', 'IR', 'BY'],
       checkIntervalSeconds: 30,
     },
+    hasIpPurityApiKey: false,
+    updatePreferences: {
+      routeMode: 'ProxyFirst',
+      mirrorPreset: 'GhFast',
+      customMirrorPrefix: null,
+      autoCheckOnStartup: false,
+    },
     schemaVersion: 1,
     clientChannels: [],
     subscriptions: [],
@@ -661,9 +797,15 @@ export function rpc<M extends Method>(
             method.startsWith('cage.') ||
             method === 'usage.scan'
           ? 111000
-          : method === 'diagnostics.run'
-            ? 61000
-            : 16000,
+          : method === 'purity.check' || method === 'updates.apply'
+            ? 65000
+            : method === 'updates.check'
+              ? 35000
+              : method === 'updates.download'
+                ? 30000
+                : method === 'diagnostics.run'
+                  ? 61000
+                  : 16000,
     )
     pending.set(requestId, (reply) => {
       clearTimeout(timer)

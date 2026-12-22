@@ -162,10 +162,11 @@ const rates: [string, string, number, number, number, number][] = [
   ['gpt-4o', 'GPT-4o', 2.5, 10, 1.25, 0],
   ['codex-mini', 'Codex mini', 1.5, 6, 0.375, 0],
 ]
-export function scanUsage(s: Config['settings']): Usage {
+export function scanUsage(s: Config['settings'], snapshotTime: number): Usage {
   const subscriptions: Usage['subscriptions'] = s.subscriptions.map((plan): Usage['subscriptions'][number] => {
     const daysRemaining = (Date.parse(plan.renewalDate) - Date.parse(today())) / day
-    const lifecycleState = daysRemaining < 0 && plan.lifecycleState !== 'Paused' ? 'Expired' : plan.lifecycleState
+    const lifecycleState =
+      daysRemaining < 0 && plan.lifecycleState !== 'Paused' ? 'Expired' : plan.lifecycleState
     const promo = plan.promoEndsOn ? (Date.parse(plan.promoEndsOn) - Date.parse(today())) / day : -1
     const length = (Date.parse(plan.renewalDate) - Date.parse(shift(plan, -1))) / day
     return {
@@ -230,15 +231,20 @@ export function scanUsage(s: Config['settings']): Usage {
     claudeStatus: source('Claude', 42, 1395),
     geminiStatus: source('Gemini', 73, 73, 'ActivityOnly'),
     rateLimits: {
-      timestamp: scannedAt,
+      timestamp: new Date(snapshotTime).toISOString(),
       planType: 'Plus',
       primary: {
         usedPercent: 37,
         windowMinutes: 300,
-        resetsAt: new Date(Date.now() + 7200000).toISOString(),
-        remainingSeconds: 7200,
+        resetsAt: new Date(snapshotTime + 7198000).toISOString(),
+        remainingSeconds: Math.max(0, Math.ceil((snapshotTime + 7198000 - Date.now()) / 1000)),
       },
-      secondary: null,
+      secondary: {
+        usedPercent: 18,
+        windowMinutes: 10080,
+        resetsAt: new Date(snapshotTime + 309600000).toISOString(),
+        remainingSeconds: Math.max(0, Math.ceil((snapshotTime + 309600000 - Date.now()) / 1000)),
+      },
       credits: null,
     },
     pricingTable: {
@@ -247,7 +253,14 @@ export function scanUsage(s: Config['settings']): Usage {
       note: 'Preview',
       currency: 'USD',
       rates: rates.map(
-        ([modelPattern, label, inputPerMillion, outputPerMillion, cacheReadPerMillion, cacheWritePerMillion]) => ({
+        ([
+          modelPattern,
+          label,
+          inputPerMillion,
+          outputPerMillion,
+          cacheReadPerMillion,
+          cacheWritePerMillion,
+        ]) => ({
           modelPattern,
           label,
           inputPerMillion,
