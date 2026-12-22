@@ -21,7 +21,7 @@ public sealed record UpdateCheckResult(string CurrentVersion, string? LatestVers
     string ReleaseUrl, DateTimeOffset? PublishedAtUtc, string? Summary, string? Error,
     string? RouteUsed = null, string? InstallerAssetName = null, string? InstallerDownloadUrl = null,
     long? InstallerSizeBytes = null, string? PortableAssetName = null, string? PortableDownloadUrl = null,
-    string? ChecksumsDownloadUrl = null, bool IsInstalledMode = false);
+    string? ChecksumsDownloadUrl = null, bool IsInstalledMode = false, long? PortableSizeBytes = null);
 
 public static class ChangelogCatalog
 {
@@ -38,7 +38,8 @@ public enum UpdateDownloadStage { Idle, Checking, Downloading, Verifying, ReadyT
 public sealed record UpdateDownloadStatus(UpdateDownloadStage Stage, string? TargetVersion = null,
     string? AssetName = null, string? RouteUsed = null, long DownloadedBytes = 0, long? TotalBytes = null,
     double ProgressPercent = 0, long BytesPerSecond = 0, string? VerifiedSha256 = null,
-    string? ChecksumSource = null, string? Error = null, ErrorCode? ErrorCode = null);
+    string? ChecksumSource = null, string? Error = null, ErrorCode? ErrorCode = null,
+    string? ProvenanceSource = null, bool ProvenanceVerified = false);
 
 public sealed record UpdatePreferences(UpdateRouteMode RouteMode = UpdateRouteMode.ProxyFirst,
     UpdateMirrorPreset MirrorPreset = UpdateMirrorPreset.GhFast, string? CustomMirrorPrefix = null,

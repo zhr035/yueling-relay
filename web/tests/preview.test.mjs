@@ -457,6 +457,8 @@ test('download cancel, verification gate, installer and portable handoff', () =>
     let status = call('updates.download', { assetKind })
     assert.equal(status.routeUsed, 'Mirror:gh-proxy.com')
     assert.equal(status.checksumSource, 'DirectGitHub')
+    assert.equal(status.provenanceSource, 'DirectGitHub')
+    assert.equal(status.provenanceVerified, false)
     let verified = false
     for (let i = 0; i < 20 && status.stage !== 'ReadyToInstall'; i++) {
       if (status.stage === 'Verifying') verified = true
@@ -467,6 +469,7 @@ test('download cancel, verification gate, installer and portable handoff', () =>
     }
     assert.ok(verified)
     assert.equal(status.stage, 'ReadyToInstall')
+    assert.equal(status.provenanceVerified, true)
     assert.equal(status.progressPercent, 100)
     assert.match(status.verifiedSha256, /^[a-f0-9]{64}$/)
     assert.equal(call('updates.apply', { silent: true }).launched, assetKind === 'Installer')
@@ -492,7 +495,12 @@ test('progress, unknown lengths, verified actions and release safety in both lan
       assert.doesNotMatch(card({ ...status, totalBytes: null }, true), /<progress[^>]+value=/)
       for (let i = 0; i < 15 && status.stage === 'Downloading'; i++) status = call('updates.status')
       assert.match(card(status, true), t(/正在核验 SHA-256/, /Verifying official SHA-256/))
-      const ready = card(call('updates.status'))
+      const completed = call('updates.status')
+      const ready = card(completed)
+      assert.match(ready, /Authenticode/)
+      assert.match(ready, /SmartScreen/)
+      assert.match(ready, t(/SLSA 构建来源证明已通过验证/, /SLSA build provenance verified/))
+      assert.doesNotMatch(card({ ...completed, provenanceVerified: false }), /class="primary install"/)
       assert.match(ready, t(/SHA-256 指纹核验通过/, /SHA-256 verified/))
       if (kind === 'Installer') assert.match(ready, t(/立即安装并重启升级/, /Install and restart now/))
       else {

@@ -8,7 +8,7 @@ using YueLingRelay.Desktop;
 using YueLingRelay.Platform.Windows;
 using YueLingRelay.ProxyEngine;
 
-public sealed class UpdateInstallerTests : IDisposable
+public sealed partial class UpdateInstallerTests : IDisposable
 {
     private const string Setup = "YueLingRelay-v2.3.0-win-x64-Setup.exe";
     private const string Zip = "YueLingRelay-v2.3.0-win-x64-portable.zip";
@@ -21,6 +21,7 @@ public sealed class UpdateInstallerTests : IDisposable
 
     public void Dispose()
     {
+        handler.Proof.Dispose();
         handler.Dispose();
         foreach (var entry in root.EnumerateDirectories())
             if (entry.Attributes.HasFlag(FileAttributes.ReparsePoint)) entry.Delete(false);
@@ -29,10 +30,13 @@ public sealed class UpdateInstallerTests : IDisposable
 
     private sealed class Handler : HttpMessageHandler
     {
+        public readonly TestAttestation Proof = new();
+        public string Fault = "";
+        public byte[] Package = Payload;
         public string Manifest = $"{Digest}  {Setup}\r\n{Digest} *{Zip}\n";
         public string? Redirect;
         public string SetupUrl = Base + Setup;
-        public bool ForceMirror, Hang, Oversized, Partial;
+        public bool WantZip, ForceMirror, Hang, Oversized, Partial;
         public bool Keyed, FailFirstCheck, PortableOnly;
         private sealed class PartialStream(TaskCompletionSource waiting) : MemoryStream(Payload)
         {
@@ -59,6 +63,16 @@ public sealed class UpdateInstallerTests : IDisposable
                 "gh-proxy.com" or "objects.githubusercontent.com" or "release-assets.githubusercontent.com"))
                 return new(HttpStatusCode.Unauthorized);
             Requests.Add(uri.AbsoluteUri);
+            if (uri.AbsolutePath.StartsWith("/repos/zhr035/yueling-relay/attestations/sha256:", StringComparison.Ordinal))
+            {
+                if (Fault == "oversize") return Body(new string('x', 1024 * 1024 + 1));
+                if (Fault == "malformed") return Body("{");
+                if (Fault == "fallback" && Requests.Count == 3) throw new HttpRequestException("Bridge offline");
+                if (Fault == "404") return new(HttpStatusCode.NotFound);
+                if (Fault == "redirect") return new(HttpStatusCode.Found) { Headers = { Location = new Uri("https://mirror.example/") } };
+                return Body(Proof.Response(PortableOnly || WantZip ? Zip : Setup,
+                    Digest, Manifest, Fault));
+            }
             if (uri.Host == "api.github.com" && FailFirstCheck && Requests.Count == 1)
                 throw new HttpRequestException("Unavailable bridge");
             if (uri.Host == "api.github.com")
@@ -78,14 +92,19 @@ public sealed class UpdateInstallerTests : IDisposable
                 Waiting.TrySetResult();
                 await Task.Delay(Timeout.Infinite, ct);
             }
-            var binary = new ByteArrayContent(Payload);
+            if (Fault is "truncated" or "interrupted" or "earlyEof")
+                return new(HttpStatusCode.OK) { Content = new StreamContent(new BrokenStream(Fault)) };
+            var binary = new ByteArrayContent(Package);
             if (Oversized) binary.Headers.ContentLength = 200L * 1024 * 1024 + 1;
             return new(HttpStatusCode.OK) { Content = binary };
         }
     }
 
     private UpdateInstallerService Service(Action<ProcessStartInfo>? launch = null, Action? exit = null) =>
-        new(new(handler), root.FullName, launch ?? (_ => throw new InvalidOperationException("Unexpected launch")), exit);
+        new(new(handler)
+        {
+            Verifier = new(handler.Proof.Root.RawData, handler.Proof.Intermediate.RawData, handler.Proof.PublicKey)
+        }, root.FullName, launch ?? (_ => throw new InvalidOperationException("Unexpected launch")), exit);
 
     [Fact]
     public async Task MetadataFallsBackToOfficialWithoutMirror()
@@ -112,6 +131,8 @@ public sealed class UpdateInstallerTests : IDisposable
         Assert.Equal(UpdateDownloadStage.ReadyToInstall, result.Stage);
         Assert.Equal(Digest, result.VerifiedSha256);
         Assert.Equal("ProxyBridge", result.ChecksumSource);
+        Assert.Equal("ProxyBridge", result.ProvenanceSource);
+        Assert.True(result.ProvenanceVerified);
         Assert.Equal("Mirror:ghfast.top", result.RouteUsed);
         Assert.Equal([Base + Setup, Base + Setup, "https://ghfast.top/" + Base + Setup], handler.Requests.TakeLast(3));
         Assert.Equal(100, result.ProgressPercent);
@@ -191,11 +212,15 @@ public sealed class UpdateInstallerTests : IDisposable
     [InlineData(UpdateMirrorPreset.Custom, "https://mirror.example/path/")]
     public async Task PortableOnlyOffersFolder(UpdateMirrorPreset preset, string prefix)
     {
+        handler.WantZip = true;
         await using var service = Service();
         var result = await service.DownloadAsync(new(UpdateRouteMode.Mirror, preset, "https://mirror.example/path"),
             assetKind: "Portable");
         Assert.Equal(Digest, result.VerifiedSha256);
         Assert.Equal("DirectGitHub", result.ChecksumSource);
+        Assert.Equal("DirectGitHub", result.ProvenanceSource);
+        Assert.True(result.ProvenanceVerified);
+        Assert.Equal(Api + Digest, handler.Requests[2]);
         Assert.Equal(prefix + Base + Zip, handler.Requests.Last());
         var applied = await service.ApplyUpdateAsync();
         Assert.False(applied.Launched);

@@ -124,12 +124,21 @@ public sealed class UpdateInstallerService(ReleaseUpdateChecker checker, string?
             var url = installer ? release.InstallerDownloadUrl : release.PortableDownloadUrl;
             var name = installer ? release.InstallerAssetName : release.PortableAssetName;
             status = status with { TargetVersion = release.LatestVersion, AssetName = name };
-            if (!release.HasUpdate || name == null || url == null || release.ChecksumsDownloadUrl == null ||
-                installer && release.InstallerSizeBytes is <= 0 or > MaxBytes) throw UnsafeUpdate();
-            string expected = await checker.FetchAsync(release.ChecksumsDownloadUrl, preferences, bridge,
+            var declared = installer ? release.InstallerSizeBytes : release.PortableSizeBytes;
+            if (release.LatestVersion == null || !release.HasUpdate || name == null || url == null || release.ChecksumsDownloadUrl == null ||
+                declared is <= 0 or > MaxBytes) throw UnsafeUpdate();
+            var (expected, manifestHash) = await checker.FetchAsync(release.ChecksumsDownloadUrl, preferences, bridge,
                 (content, route, token) => ChecksumAsync(content, route, name, token), ct);
+            await checker.FetchAsync(Attestations + expected, preferences, bridge, async (content, route, token) =>
+            {
+                status = status with { ProvenanceSource = route };
+                var response = await ReadBoundedAsync(content, 1024 * 1024, token);
+                checker.Verifier.Verify(response, release.LatestVersion, name, expected, manifestHash);
+                token.ThrowIfCancellationRequested();
+                return status = status with { ProvenanceVerified = true };
+            }, ct);
             var completed = await checker.FetchAsync(url, preferences, bridge, (content, route, token) =>
-                SaveAsync(parent, content, name, route, installer ? release.InstallerSizeBytes : null, expected, token), ct);
+                SaveAsync(parent, content, name, route, declared, expected, token), ct);
             return status = completed;
         }
         catch (ProxyException e) { return Failed(e.Code); }
@@ -145,15 +154,22 @@ public sealed class UpdateInstallerService(ReleaseUpdateChecker checker, string?
         }
     }
 
-    private async Task<string> ChecksumAsync(HttpContent content, string route, string name, CancellationToken ct)
+    private static async Task<ReadOnlyMemory<byte>> ReadBoundedAsync(HttpContent content, int limit, CancellationToken ct)
+    {
+        var length = content.Headers.ContentLength;
+        if (length > limit || length <= 0) throw UnsafeUpdate();
+        await using var stream = await content.ReadAsStreamAsync(ct);
+        var buffer = new byte[(int)(length ?? limit) + 1];
+        int count = await stream.ReadAtLeastAsync(buffer, buffer.Length, false, ct);
+        if (count == 0 || count == buffer.Length || length != null && count != length) throw UnsafeUpdate();
+        return buffer.AsMemory(0, count);
+    }
+
+    private async Task<(string Asset, string Manifest)> ChecksumAsync(HttpContent content, string route, string name, CancellationToken ct)
     {
         status = status with { ChecksumSource = route };
-        if (content.Headers.ContentLength > 65536) throw UnsafeUpdate();
-        await using var stream = await content.ReadAsStreamAsync(ct);
-        var buffer = new byte[65537];
-        int count = await stream.ReadAtLeastAsync(buffer, buffer.Length, false, ct);
-        if (count == buffer.Length) throw UnsafeUpdate();
-        var lines = Encoding.ASCII.GetString(buffer, 0, count).Split('\n');
+        var bytes = await ReadBoundedAsync(content, 65536, ct);
+        var lines = Encoding.ASCII.GetString(bytes.Span).Split('\n');
         string? expected = null;
         foreach (var line in lines)
         {
@@ -163,7 +179,7 @@ public sealed class UpdateInstallerService(ReleaseUpdateChecker checker, string?
             if (!match.Success || expected != null) throw UnsafeUpdate();
             expected = match.Groups[1].Value;
         }
-        return expected ?? throw UnsafeUpdate();
+        return (expected ?? throw UnsafeUpdate(), Convert.ToHexStringLower(SHA256.HashData(bytes.Span)));
     }
 
     private async Task<UpdateDownloadStatus> SaveAsync(DirectoryLease parent, HttpContent content, string name,
@@ -187,7 +203,13 @@ public sealed class UpdateInstallerService(ReleaseUpdateChecker checker, string?
             {
                 using var idle = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 idle.CancelAfter(TimeSpan.FromSeconds(20));
-                int read = await source.ReadAsync(buffer, idle.Token);
+                int read;
+                try { read = await source.ReadAsync(buffer, idle.Token); }
+                catch (HttpIOException e) when (e.HttpRequestError == HttpRequestError.ResponseEnded && !ct.IsCancellationRequested)
+                {
+                    // A framed HTTP response may signal truncation by exception instead of EOF.
+                    throw UnsafeUpdate();
+                }
                 if (read == 0) break;
                 total += read;
                 if (total > MaxBytes || total > size) throw UnsafeUpdate();
@@ -241,7 +263,7 @@ public sealed class UpdateInstallerService(ReleaseUpdateChecker checker, string?
         {
             ready = status;
             if (disposed || worker is { IsCompleted: false } || ready.Stage != UpdateDownloadStage.ReadyToInstall ||
-                ready.AssetName == null || ready.VerifiedSha256 == null) throw UnsafeUpdate();
+                !ready.ProvenanceVerified || ready.AssetName == null || ready.VerifiedSha256 == null) throw UnsafeUpdate();
             if (ready.AssetName.EndsWith("-portable.zip", StringComparison.Ordinal))
                 return new(false, parent.FinalDirectory);
             if (verifiedPath == null || !ready.AssetName.EndsWith("-Setup.exe", StringComparison.Ordinal)) throw UnsafeUpdate();

@@ -570,6 +570,7 @@ export type UpdateCheckResult = {
   installerAssetName: string | null
   installerDownloadUrl: string | null
   installerSizeBytes: number | null
+  portableSizeBytes?: number | null
   portableAssetName: string | null
   portableDownloadUrl: string | null
   checksumsDownloadUrl: string | null
@@ -587,6 +588,8 @@ export type UpdateDownloadStatus = {
   bytesPerSecond: number
   verifiedSha256: string | null
   checksumSource: string | null
+  provenanceSource?: string | null
+  provenanceVerified?: boolean
   error: string | null
   errorCode: WaveAErrorCode | null
 }

@@ -238,8 +238,8 @@ type UpdateProps = PanelProps & {
 export function updateError(code: string, t: PanelProps['t']) {
   const messages: Record<string, string> = {
     YL4104: t(
-      '更新包指纹核验失败或来源不安全，已自动清理，请换线路重试。',
-      'The fingerprint or source failed verification. The download was discarded. Try another route.',
+      '更新包指纹核验失败、SLSA 证明缺失或无效，或安装程序未能启动。当前版本仍可使用。',
+      'The fingerprint or SLSA proof could not be verified, or Setup failed to start. Your current version remains available.',
     ),
     YL4102: t('更新路径未通过安全检查，请检查下载目录。', 'Unsafe file path. Check the update directory.'),
     YL3004: t('请求超时，请切换线路重试。', 'Timed out. Try another route.'),
@@ -359,12 +359,12 @@ export function UpdateCard({
     (status?.stage === 'Failed' && (status.errorCode || status.error || 'YL3012'))
   const stages = {
     Idle: '',
-    Checking: t('正在获取官方指纹…', 'Fetching official checksum…'),
+    Checking: t('正在核验官方清单与 SLSA 证明…', 'Checking the official manifest and SLSA proof…'),
     Downloading: t('正在下载…', 'Downloading…'),
     Verifying: t('正在核验 SHA-256 官方指纹…', 'Verifying official SHA-256…'),
     ReadyToInstall: t('SHA-256 指纹核验通过', 'SHA-256 verified'),
     Launching: t('正在启动安装程序…', 'Opening installer…'),
-    Failed: t('下载失败', 'Download failed'),
+    Failed: t('更新失败', 'Update failed'),
     Cancelled: t('下载已取消', 'Download cancelled'),
   }
   const copy = () =>
@@ -390,6 +390,7 @@ export function UpdateCard({
       <div className="row">
         <h2>
           <Download />
+          {preview && <span className="tag">{t('预览模拟', 'Preview simulation')}</span>}
           {t('软件更新', 'Software updates')} · v{currentVersion}
           <span className="tag">
             {!result
@@ -502,8 +503,20 @@ export function UpdateCard({
       </fieldset>
       <small>
         {t(
-          '所有线路都会对照 GitHub 官方 SHA-256 指纹核验，校验失败绝不运行。',
-          'Every route checks GitHub’s official SHA-256. Failed checks prevent installation.',
+          '下载前从 GitHub 核验官方清单与源码可验证构建证明（SLSA），确认目标包和清单来自指定仓库、标签与发布工作流。镜像仅传输软件包。',
+          'Before downloading, Relay checks the GitHub manifest and SLSA build provenance for both files against the repository, tag and release workflow. Mirrors only serve packages.',
+        )}
+      </small>
+      <small>
+        {t(
+          'Windows Authenticode 代码签名用于验证程序发布者。SLSA 不能替代此签名，未签名程序仍可能触发 SmartScreen 警告。',
+          'Windows Authenticode identifies the software publisher. SLSA cannot replace this signature. SmartScreen may still warn about unsigned software.',
+        )}
+      </small>
+      <small>
+        {t(
+          '安装版与便携版共用 %LOCALAPPDATA%\\YueLingRelay 下的配置和凭据，请勿同时运行。安装程序启动失败时，当前版本会继续运行。',
+          'Installed and portable editions share settings and credentials in %LOCALAPPDATA%\\YueLingRelay. Run only one at a time. If Setup fails to start, Relay stays open.',
         )}
       </small>
       {error && (
@@ -530,7 +543,12 @@ export function UpdateCard({
               {result.installerSizeBytes && ' · ' + mib(result.installerSizeBytes)} ·{' '}
               {t('检查线路', 'Checked via')} · {route(result.routeUsed)}
             </small>
-            <p className="releaseNotes">{result.summary}</p>
+            {result.summary && (
+              <div>
+                <strong>{t('更新亮点', 'Release highlights')}</strong>
+                <p className="releaseNotes">{result.summary}</p>
+              </div>
+            )}
             {!result.checksumsDownloadUrl && (
               <p className="warn">
                 {t('缺少 GitHub 官方指纹，无法安全下载。', 'Official checksums missing. Download unavailable.')}
@@ -573,8 +591,17 @@ export function UpdateCard({
           </div>
           <small>
             {t('下载线路', 'Downloaded via')} · {route(status.routeUsed)}　{t('官方指纹来源', 'Checksum via')} ·{' '}
-            {route(status.checksumSource)}
+            {route(status.checksumSource)}　{t('证明来源', 'Provenance via')} ·{' '}
+            {route(status.provenanceSource ?? null)}
           </small>
+          {status.provenanceVerified && (
+            <div className="actions">
+              <span className="tag good">
+                {preview && t('预览模拟 · ', 'Preview · ')}
+                {t('SLSA 构建来源证明已通过验证', 'SLSA build provenance verified')}
+              </span>
+            </div>
+          )}
           {active && (
             <>
               <progress
@@ -601,7 +628,7 @@ export function UpdateCard({
               </div>
             </>
           )}
-          {status.stage === 'ReadyToInstall' && status.verifiedSha256 && (
+          {status.stage === 'ReadyToInstall' && status.provenanceVerified && status.verifiedSha256 && (
             <>
               <code>{status.verifiedSha256.slice(0, 16)}…</code>
               {status.assetName?.endsWith('.exe') ? (

@@ -9,6 +9,8 @@ namespace YueLingRelay.Platform.Windows;
 
 public sealed class ReleaseUpdateChecker(HttpMessageHandler? handler = null)
 {
+    internal SigstoreProvenanceVerifier Verifier { get; init; } = SigstoreProvenanceVerifier.PublicGood;
+    internal const string Attestations = "https://api.github.com/repos/zhr035/yueling-relay/attestations/sha256:";
     private const string Current = VersionInfo.CurrentVersion;
     private const string Latest = "https://api.github.com/repos/zhr035/yueling-relay/releases/latest";
     private const string Releases = "https://github.com/zhr035/yueling-relay/releases";
@@ -50,7 +52,7 @@ public sealed class ReleaseUpdateChecker(HttpMessageHandler? handler = null)
                 var summary = Field("body") ?? Field("name");
                 var prefix = $"YueLingRelay-v{latest}-win-x64-";
                 string? setup = null, zip = null, sums = null;
-                long? size = null;
+                long? size = null, portableSize = null;
                 if (root.TryGetProperty("assets", out var assets))
                 {
                     foreach (var asset in assets.EnumerateArray())
@@ -60,19 +62,16 @@ public sealed class ReleaseUpdateChecker(HttpMessageHandler? handler = null)
                         var url = Download + tag + "/" + name;
                         if (!asset.TryGetProperty("browser_download_url", out var link) || link.GetString() != url)
                             throw UnsafeUpdate();
+                        long? length = asset.TryGetProperty("size", out var bytes) && bytes.TryGetInt64(out var n) ? n : null;
                         if (name == "SHA256SUMS.txt") sums = url;
-                        else if (name.EndsWith(".zip", StringComparison.Ordinal)) zip = url;
-                        else
-                        {
-                            setup = url;
-                            if (asset.TryGetProperty("size", out var bytes) && bytes.TryGetInt64(out var n)) size = n;
-                        }
+                        else if (name.EndsWith(".zip", StringComparison.Ordinal)) (zip, portableSize) = (url, length);
+                        else (setup, size) = (url, length);
                     }
                 }
                 return new UpdateCheckResult(Current, latest.ToString(), latest > Version.Parse(Current), Releases + "/tag/" + tag,
                     published, summary is { Length: > 2048 } ? summary[..2048] : summary, null, route,
                     setup == null ? null : prefix + "Setup.exe", setup, size,
-                    zip == null ? null : prefix + "portable.zip", zip, sums, Installed());
+                    zip == null ? null : prefix + "portable.zip", zip, sums, Installed(), portableSize);
             }, ct);
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return Failure("Timeout"); }
@@ -89,8 +88,14 @@ public sealed class ReleaseUpdateChecker(HttpMessageHandler? handler = null)
     private static IEnumerable<Route> Routes(string url, UpdatePreferences preferences, IPEndPoint? bridge)
     {
         preferences.Validate();
-        bool officialOnly = url == Latest || url.EndsWith("/SHA256SUMS.txt", StringComparison.Ordinal);
-        if (url != Latest)
+        bool attestation = url.StartsWith(Attestations, StringComparison.Ordinal);
+        bool officialOnly = attestation || url == Latest || url.EndsWith("/SHA256SUMS.txt", StringComparison.Ordinal);
+        if (attestation)
+        {
+            if (url.Length != Attestations.Length + 64 || !url[Attestations.Length..].All(char.IsAsciiHexDigitLower))
+                throw UnsafeUpdate();
+        }
+        else if (url != Latest)
         {
             if (!url.StartsWith(Download, StringComparison.Ordinal)) throw UnsafeUpdate();
             var parts = url[Download.Length..].Split('/');
@@ -160,15 +165,16 @@ public sealed class ReleaseUpdateChecker(HttpMessageHandler? handler = null)
                 using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 limit.CancelAfter(TimeSpan.FromSeconds(url == Latest && routes.Length > 1 ? 7 : 10));
                 client.DefaultRequestHeaders.UserAgent.ParseAdd("YueLingRelay/" + Current);
-                if (url == Latest) client.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
+                bool api = url == Latest || url.StartsWith(Attestations, StringComparison.Ordinal);
+                if (api) client.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
                 var target = route.Target;
                 for (int hop = 0; ; hop++)
                 {
                     using var response = await client.GetAsync(target, HttpCompletionOption.ResponseHeadersRead, limit.Token);
                     if ((int)response.StatusCode is 301 or 302 or 303 or 307 or 308)
                     {
-                        if (hop >= 5 || response.Headers.Location is not { } location ||
-                            !Uri.TryCreate(target, location, out var next) || next.Scheme != "https" ||
+                        if (api || hop >= 5 || response.Headers.Location is not { } location ||
+                            !Uri.TryCreate(target, location, out var next) || next == target || next.Scheme != "https" ||
                             next.UserInfo.Length != 0 || next.Fragment.Length != 0 ||
                             !(next.IsDefaultPort && (next.IdnHost == "github.com" ||
                                 next.IdnHost.EndsWith(".githubusercontent.com", StringComparison.OrdinalIgnoreCase)) ||
@@ -178,7 +184,7 @@ public sealed class ReleaseUpdateChecker(HttpMessageHandler? handler = null)
                     }
                     if (response.StatusCode != HttpStatusCode.OK)
                         throw new HttpRequestException("Update request failed", null, response.StatusCode);
-                    if (url != Latest && !url.EndsWith(".txt", StringComparison.Ordinal))
+                    if (!api && !url.EndsWith(".txt", StringComparison.Ordinal))
                         limit.CancelAfter(TimeSpan.FromMinutes(10));
                     return await consume(response.Content, route.Name, limit.Token);
                 }

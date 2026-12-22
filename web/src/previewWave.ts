@@ -94,6 +94,8 @@ export function previewUpdates() {
     bytesPerSecond: 0,
     verifiedSha256: null,
     checksumSource: null,
+    provenanceSource: null,
+    provenanceVerified: false,
     error: null,
     errorCode: null,
   }
@@ -115,6 +117,7 @@ export function previewUpdates() {
           : p.routeMode === 'ProxyFirst'
             ? 'ProxyBridge'
             : 'DirectGitHub',
+      provenanceSource: p.routeMode === 'ProxyFirst' ? 'ProxyBridge' : 'DirectGitHub',
       checksumSource: p.routeMode === 'ProxyFirst' ? 'ProxyBridge' : 'DirectGitHub',
     }
     return state
@@ -126,6 +129,7 @@ export function previewUpdates() {
       const percent = state.progressPercent + 10
       state = {
         ...state,
+        provenanceVerified: true,
         stage: percent === 100 ? 'Verifying' : 'Downloading',
         progressPercent: percent,
         downloadedBytes: Math.round((state.totalBytes! * percent) / 100),
@@ -143,7 +147,7 @@ export function previewUpdates() {
     },
     cancel: () => (active() ? (state = { ...state, stage: 'Cancelled', bytesPerSecond: 0 }) : state),
     apply: () => {
-      if (state.stage !== 'ReadyToInstall') throw Error('YL4104')
+      if (state.stage !== 'ReadyToInstall' || !state.provenanceVerified) throw Error('YL4104')
       const launched = state.assetName!.endsWith('.exe')
       if (launched) state = idle
       return { launched, path: 'C:\\Demo\\Updates' + (launched ? '\\' + prefix + 'Setup.exe' : '') }

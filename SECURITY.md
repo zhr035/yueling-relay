@@ -50,14 +50,17 @@ Raw bytes temporarily occupy reusable buffers. The parser skips message bodies a
 
 ### 自动更新 / Auto-updater
 
-- **来源与线路**　`ProxyFirst` 优先经月玲代理桥访问 GitHub，可因网络错误回退到直连，二进制包还可回退到镜像。`DirectGitHub` 只走官方直连。`Mirror` 仅把安装包或便携包交给镜像传输。版本元数据与 `SHA256SUMS.txt` 始终来自官方 GitHub。镜像可见下载者的来源地址和所选文件。可选的启动检查只查版本，下载、安装需要用户操作。
-- **网络边界**　自定义镜像限公开 HTTPS 前缀，禁止用户信息、查询参数和片段。直连和镜像请求在建立连接时解析域名，任何结果属于私网、回环或被拒绝的保留地址时中止，套接字只连接已验证的地址列表。经代理桥时由该路径负责目标解析。关闭自动重定向和 Cookie，最多手动跟随五次 HTTPS 跳转，拒绝用户信息与片段。只允许默认端口的 `github.com`、`*.githubusercontent.com`，镜像请求另允许原镜像的同一主机与端口。
-- **落盘与执行**　按版本和文件名核对官方资产 URL。先取官方清单并查找所选包唯一有效的 SHA-256，再流式计算下载摘要，单包限 200 MiB。在 `%LOCALAPPDATA%\YueLingRelay\updates\` 内通过 `VerifiedFilePath` 持有已验证的目录和文件句柄，拒绝重解析点及多硬链接。启动安装包前再核对最终路径、大小和 SHA-256，保持不共享写入或删除的句柄，使用 `UseShellExecute = false` 直接启动。ZIP 只提供打开目录的入口。`YL4104` 表示资产、摘要或安全边界检查未通过，请停止使用该文件。
-- **剩余风险**　应用内校验依赖官方 GitHub 发行渠道的完整性和 SHA-256。若软件包与官方摘要同时被替换，仅靠摘要无法发现。当前不含独立 Authenticode 代码签名，应用内也不会自动验证下方的 SLSA 证明。
+- **来源与线路**　`ProxyFirst` 优先经月玲代理桥访问 GitHub，可因网络错误回退到直连，二进制包还可回退到镜像。`DirectGitHub` 只走官方直连。`Mirror` 仅把安装包或便携包交给镜像传输。版本元数据、构建来源证明与 `SHA256SUMS.txt` 始终来自官方 GitHub。镜像可见下载者的来源地址和所选文件。可选的启动检查只查版本，下载、安装需要用户操作。
+- **网络边界**　自定义镜像限公开 HTTPS 前缀，禁止用户信息、查询参数和片段。直连和镜像请求在建立连接时解析域名，任何结果属于私网、回环或被拒绝的保留地址时中止，套接字只连接已验证的地址列表。经代理桥时由该路径负责目标解析。关闭自动重定向和 Cookie，版本和证明 API 禁止跳转，文件请求最多手动跟随五次 HTTPS 跳转，拒绝用户信息与片段。只允许默认端口的 `github.com`、`*.githubusercontent.com`，镜像请求另允许原镜像的同一主机与端口。
+- **落盘与执行**　按版本和文件名核对官方资产 URL。先核验官方清单和构建证明，再流式计算下载摘要，单包限 200 MiB。在 `%LOCALAPPDATA%\YueLingRelay\updates\` 内通过 `VerifiedFilePath` 持有已验证的目录和文件句柄，拒绝重解析点及多硬链接。启动安装包前再核对最终路径、大小和 SHA-256，保持不共享写入或删除的句柄，使用 `UseShellExecute = false` 直接启动。ZIP 只提供打开目录的入口。`YL4104` 表示资产、摘要、证明或安全边界检查未通过，或安装程序启动失败，请停止使用该文件。
+- **构建证明**　按所选包的 SHA-256 向 GitHub 请求证明。同一份 SLSA v1 声明必须绑定包和清单原始字节的摘要、仓库、发布标签与工作流。应用使用内置 Fulcio 证书链及 Rekor 公钥离线验证 Sigstore v0.3、签名时间戳、日志正文、证书身份和 DSSE 签名。如附带包含证明，还会核验 Merkle 路径和签名检查点。仅有检查点不能替代签名时间戳。信任根轮换须随应用更新。
+- **剩余风险**　构建证明依赖仓库和发布工作流本身的安全，不能保证代码无缺陷。当前安装包未使用 Windows Authenticode 发布者签名，仍可能触发 [SmartScreen 警告](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/smartscreen-reputation)。
 
-Metadata and checksums always come from the official GitHub release. Only binaries may use a mirror. Custom prefixes require public HTTPS without credentials, queries or fragments. Direct and mirror connections reject non-public DNS results and connect to the vetted addresses. Redirects are limited to five trusted HTTPS hops. Proxy routes delegate target resolution to the bridge path.
+Metadata, attestations and checksums always come from GitHub. The metadata and attestation APIs reject redirects. Only binaries may use a mirror. Custom prefixes require public HTTPS without credentials, queries or fragments. Direct and mirror connections reject non-public DNS results and connect to the vetted addresses. File redirects are limited to five trusted HTTPS hops. Proxy routes delegate target resolution to the bridge path.
 
-Relay streams and hashes each download against its official digest. Verified directory and file handles reject reparse points and multiple hard links. Before starting Setup, Relay checks the path, length and digest again and prevents write/delete sharing through process creation. ZIP updates open the folder for manual extraction. This relies on GitHub release integrity and SHA-256. There is no independent Authenticode signature. In-app checks do not verify GitHub attestations.
+Relay streams and hashes each download against its official digest. Verified directory and file handles reject reparse points and multiple hard links. Before starting Setup, Relay checks the path, length and digest again and prevents write/delete sharing through process creation. ZIP updates open the folder for manual extraction. Before downloading either binary, Relay requires one SLSA v1 statement binding its digest and the raw manifest digest to this repository, release tag and workflow. Offline Sigstore v0.3 checks use pinned Fulcio and Rekor keys, the signed entry timestamp, log body, certificate identity and DSSE signature. When present, the Merkle proof and signed checkpoint must also verify. A checkpoint alone cannot replace the timestamp. Key rotation requires an app update.
+
+Provenance relies on the security of the repository and workflow. It cannot guarantee bug-free code. The installer lacks a Windows Authenticode publisher signature and may trigger SmartScreen warnings.
 
 ### IP 纯净度与 AI 检测 / IP Purity & AI Checks
 

@@ -303,7 +303,7 @@ HEAD 不验证模型调用、账号权益或 WebSocket 升级。证书校验遵�
 
 进入「进阶工具 → 设置与更新」，点「检查新版本」。可选的「启动时自动检查新版本」默认关闭，只检查，不会自动下载或安装。检查失败不能说明已是最新版。
 
-| 下载线路 | 版本信息和 `SHA256SUMS.txt` | 安装包与便携包 |
+| 下载线路 | 版本信息、构建证明和 `SHA256SUMS.txt` | 安装包与便携包 |
 | --- | --- | --- |
 | 经月玲代理桥优先（`ProxyFirst`，默认） | 能用桥时先经桥访问 GitHub，网络失败再直连 GitHub | 优先用桥，再直连 GitHub，网络失败再尝试备用镜像 |
 | GitHub 官方直连（`DirectGitHub`） | 直连 GitHub | 仅直连 GitHub |
@@ -311,9 +311,9 @@ HEAD 不验证模型调用、账号权益或 WebSocket 升级。证书校验遵�
 
 桥尚未启动时，若当前节点非直连且桥未熔断，可临时启桥。可选 `ghfast.top`、`gh-proxy.com` 或自定义公开 HTTPS 前缀，不可带账号、密码、查询参数或片段。镜像无法替代官方版本接口和摘要。安全校验失败不会通过换源放行。
 
-1. 有新版时选「一键下载安装包 (.exe)」或「下载绿色便携包 (.zip)」。下载前核对发行地址和文件名，先从 GitHub 获取对应文件的唯一有效摘要，再边下载边计算 SHA-256。单包最大 200 MiB，保存在 `%LOCALAPPDATA%\YueLingRelay\updates\`。界面显示实际下载线路、指纹来源和通过后的摘要前缀。
-2. **安装包**　保存工作，点「立即安装并重启升级」。启动前还会复核大小和完整摘要。安装程序启动后旧版自动退出，静默安装完成后启动新版。勾选「打开安装向导界面」可自行完成向导。若跨版本手动安装，先从托盘彻底退出旧版，再运行已核验的安装包原地升级。
-3. **便携包**　校验后点「打开下载目录」，完整解压到新目录，退出旧版后再启动。月玲不会自动覆盖便携目录。便携版用户也可改用安装包，共享同一用户数据。
+1. 有新版时选「一键下载安装包 (.exe)」或「下载绿色便携包 (.zip)」。下载前核对发行地址和文件名，先从 GitHub 获取官方清单和 SLSA 构建来源证明，核验发布工作流、仓库、标签及所选包和清单的摘要，再边下载边计算 SHA-256。单包最大 200 MiB，保存在 `%LOCALAPPDATA%\YueLingRelay\updates\`。界面分别显示下载线路、指纹与证明来源、SLSA 验证结果和通过后的摘要前缀。SLSA 不能替代 Windows Authenticode 代码签名，未签名程序仍可能触发 SmartScreen。
+2. **安装包**　保存工作，点「立即安装并重启升级」。启动前还会复核大小和完整摘要。安装程序启动失败时旧版继续运行。启动成功后旧版自动退出，静默安装完成后启动新版。勾选「打开安装向导界面」可自行完成向导。若跨版本手动安装，先从托盘彻底退出旧版，再运行已核验的安装包原地升级。
+3. **便携包**　校验后点「打开下载目录」，完整解压到新目录，退出旧版后再启动。月玲不会自动覆盖便携目录。便携版用户也可改用安装包，共享同一用户数据，请勿同时运行两版。
 4. **回退**　升级前导出并标明原版本。若需要退版，另存新版配置并彻底退出，使用已验证的旧版便携包和匹配的旧配置。只能通过兼容的界面导入导出包，重新填写凭据，再核对出口。旧版没有导入功能时见[回滚步骤](../CHANGELOG.md#upgrade)。
 
 ![预览模拟的更新校验与安装选项](media/auto-update.png)
@@ -349,7 +349,7 @@ HEAD 不验证模型调用、账号权益或 WebSocket 升级。证书校验遵�
 | YL4001 / YL4002 | 配置损坏被隔离 / 全局快捷键不可用。 |
 | YL3024 | 本地认证条件不满足或监听模式冲突。检查独立通道、桥接模式与已测版本。没有自动降级。 |
 | YL4101 / YL4102 / YL4103 | 旧版配置读取失败 / 已剔除凭据或拒绝不安全的备份操作 / 已忽略无效路径。导入报 YL4102 时请检查格式并重新预览。 |
-| YL4104 | 更新资产、官方摘要或安全边界校验失败。请勿跳过校验，可切换线路重试。 |
+| YL4104 | 更新资产、官方摘要、SLSA 证明或安全边界校验失败，或安装程序未能启动。请勿跳过校验，可切换线路重试。 |
 
 <a id="walkthrough"></a>
 ## English walkthrough
@@ -376,7 +376,7 @@ HEAD 不验证模型调用、账号权益或 WebSocket 升级。证书校验遵�
 
 **Migrated profiles.** Relay resolves the local LocalAppData base once and uses its physical path. Network paths and child junctions are rejected. Select physical paths for manual imports and exports.
 
-**Backups and upgrades.** Export without credentials. Choose a regular .json file (512 KiB import limit). Avoid the app's config/settings.json and directories named secrets, recovery, .codex, .claude or .gemini. Relay rejects multiple hard links and reparse points at the file or any ancestor, including junctions and symlinks. It verifies the final path and uses that handle for I/O. Snapshots require approved filenames directly under backups. For YL4102 check the format, size and path. Review an import and confirm within ten minutes. Restore the pre-import snapshot in Settings to undo it, then re-enter proxy credentials. The IP lookup key is excluded too. Startup checks are optional. ProxyFirst can fall back to direct GitHub and then a mirror for binaries. DirectGitHub skips mirrors. Mirror still gets metadata and checksums directly from GitHub. After download verification, Setup is checked again before launch. Save work before confirming the restart. For ZIP updates, open the download folder and extract separately. YL4104 means verification failed. Stop and retry via a trusted route. See [Upgrade & Rollback](../CHANGELOG.md#upgrade) for shared settings and downgrade instructions.
+**Backups and upgrades.** Export without credentials. Choose a regular .json file (512 KiB import limit). Avoid the app's config/settings.json and directories named secrets, recovery, .codex, .claude or .gemini. Relay rejects multiple hard links and reparse points at the file or any ancestor, including junctions and symlinks. It verifies the final path and uses that handle for I/O. Snapshots require approved filenames directly under backups. For YL4102 check the format, size and path. Review an import and confirm within ten minutes. Restore the pre-import snapshot in Settings to undo it, then re-enter proxy credentials. The IP lookup key is excluded too. Startup checks are optional. ProxyFirst can fall back to direct GitHub and then a mirror for binaries. DirectGitHub skips mirrors. Mirror still gets metadata, checksums and SLSA provenance directly from GitHub. Relay verifies both digests and the release workflow, repository and tag before download. SLSA cannot replace Authenticode. Unsigned software may trigger SmartScreen warnings. After download verification, Setup is checked again before launch. Save work before confirming the restart. For ZIP updates, open the download folder and extract separately. Run one edition at a time because both share settings and credentials. YL4104 indicates a verification or launch failure. If Setup fails to start, Relay stays open. Stop and retry via a trusted route. See [Upgrade & Rollback](../CHANGELOG.md#upgrade) for shared settings and downgrade instructions.
 
 **Recover.** Compare the read-only snapshots. A stopped local proxy can explain a missing listener. Preview obsolete user keys, tick only those you recognize, and confirm removal. An encrypted recovery record is written first. Open Environment again to roll back a Prepared or Committed record. Select recovery and confirm. Conflict means external changes were skipped, possibly alongside successful changes. Restart applications or sign out and back in. The registry comparison and write are separate operations. Keep the recovery directory under the same Windows account.
 

@@ -85,7 +85,7 @@
 
 **3. 国内检查或下载更新慢怎么办？走镜像安全吗？**
 
-先试「经月玲代理桥优先」。如果能查到新版但下载慢，可选「国内镜像加速」。镜像只传软件包，版本和指纹仍取自 GitHub。若连检查都失败，先排查 GitHub 连接。指纹不符就停下，换线路重试。首次手动下载可用下方脚本核验。
+先试「经月玲代理桥优先」。如果能查到新版但下载慢，可选「国内镜像加速」。镜像只传软件包，版本、指纹和 SLSA 构建来源证明仍取自 GitHub。应用会在下载前核验所选包和清单的证明。SLSA 不能替代 Windows Authenticode 代码签名，未签名程序仍可能触发 SmartScreen。若连检查都失败，先排查 GitHub 连接。指纹不符就停下，换线路重试。首次手动下载可用下方脚本核验。
 
 **4. IP 检测收费吗？需要注册吗？**
 
@@ -158,7 +158,7 @@ YueLing Relay starts Codex, Claude, Gemini, Antigravity and Cursor with per-app 
 2. Add a proxy under **Proxies & IP checks**. Check the exit and five services. The score estimates risk. Anonymous probes only show network reachability.
 3. Start your client with **Use proxy**. Confirm fresh traffic in Connections. Check Codex quota and enable Cage Guard as needed. Only verified traffic from Relay-launched clients using the managed bridge is covered. Exit old instances first. Bypasses and changes between checks can escape detection.
 
-Updates require confirmation. Mirrors serve binaries only. GitHub supplies the checksums. See the [English walkthrough](docs/USER-GUIDE.md#walkthrough) and [rollback steps](CHANGELOG.md#upgrade).
+Updates require confirmation. Mirrors serve binaries only. Relay verifies GitHub checksums and SLSA provenance before download. Unsigned installers may still trigger SmartScreen. See the [English walkthrough](docs/USER-GUIDE.md#walkthrough) and [rollback steps](CHANGELOG.md#upgrade).
 
 </details>
 
