@@ -20,6 +20,7 @@ public sealed class CageSentinel : ICageGuard, IAsyncDisposable
     private readonly Dictionary<string, EgressIdentity> baselines = [];
     private long revision;
     private long lastCheckedGeneration = -1;
+    private long lastCheckedListener = -1;
     private DateTimeOffset nextCheck;
     private long recheckAfter;
     private volatile CagePolicy policy = new();
@@ -102,7 +103,7 @@ public sealed class CageSentinel : ICageGuard, IAsyncDisposable
                 await wake.WaitAsync(delay, ct);
                 delay = 500;
                 var current = bridge.Status;
-                if (!policy.Enabled || bridge.IsBreakerTripped) continue;
+                if (!policy.Enabled || bridge.IsBreakerTripped || current.BindingState == BindingState.Failed) continue;
                 lock (sync)
                 {
                     if (current.Address == null && (invalidated == CageTripReason.None || status.LastCheck == null))
@@ -118,6 +119,7 @@ public sealed class CageSentinel : ICageGuard, IAsyncDisposable
                     }
                     if (checks.CurrentCount == 0 ||
                         current.Generation == lastCheckedGeneration &&
+                        bridge.Registry.ListenerRevision == lastCheckedListener &&
                         !(status.State == CageState.Clear && bridge.Registry.NeedsApproval) &&
                         DateTimeOffset.UtcNow < nextCheck) continue;
                 }
@@ -187,9 +189,12 @@ public sealed class CageSentinel : ICageGuard, IAsyncDisposable
         {
             CagePolicy p;
             CageState prior;
+            long listener;
             lock (sync)
             {
                 if (ticket != revision || bridge.IsBreakerTripped && !reset) return false;
+                if (bridge.Registry.ListenerRevision is not long available) return false;
+                listener = available;
                 // A notification may have arrived between the poll and acquiring the check slot.
                 if (automatic && (!policy.Enabled || Environment.TickCount64 < recheckAfter)) return false;
                 activeCheck = check;
@@ -265,8 +270,10 @@ public sealed class CageSentinel : ICageGuard, IAsyncDisposable
             lock (sync)
             {
                 ct.ThrowIfCancellationRequested();
-                if (revision != ticket || route.Generation != bridge.Registry.Current.Generation) return false;
+                if (revision != ticket || route.Generation != bridge.Registry.Current.Generation ||
+                    bridge.Registry.ListenerRevision != listener) return false;
                 lastCheckedGeneration = route.Generation;
+                lastCheckedListener = listener;
                 nextCheck = DateTimeOffset.UtcNow.AddSeconds(p.CheckIntervalSeconds);
                 if (reason != CageTripReason.None)
                 {
@@ -279,7 +286,7 @@ public sealed class CageSentinel : ICageGuard, IAsyncDisposable
                     else Record(reason, previous, current, 0);
                     return false;
                 }
-                if (!bridge.Registry.Approve(route.Generation, reset)) return false;
+                if (!bridge.Registry.Approve(route.Generation, listener, reset)) return false;
                 invalidated = CageTripReason.None;
                 var first = measured.First();
                 previous = baselines.GetValueOrDefault(first.Key);

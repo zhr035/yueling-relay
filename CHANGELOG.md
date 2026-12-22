@@ -13,6 +13,7 @@
 | 额度 / Quota | 电量条改为显示剩余比例，详情同时标注已用比例和重置倒计时，可对照增量统计与多币种订阅预测。 | Bars now show remaining quota alongside usage, reset timers, local deltas and multi-currency forecasts. |
 | 入门 / Quickstart | 更新四步向导、六张模拟预览截图、演示动图与图文上手指南。 | Updated four-step setup, six preview screenshots, a walkthrough GIF and an illustrated guide. |
 | 测试与安全 / Tests & security | 增加更新来源与文件校验、IP 情报、凭据排除和界面预览测试。发布流程在证明前与下载后复核双包与清单，为三份文件生成 SLSA 构建来源证明。 | Added update, IP lookup, secret exclusion and preview tests. Release checks run before attestation and after artifact download. Provenance covers both binaries and the manifest. |
+| 监听修复 / Listener fix (P0-1) | 代理桥遇到临时套接字错误时按 10 毫秒至 1 秒指数退避重试。连续失败 5 次后报告 YL3001，启用结界时须在恢复后重新验证。不可恢复的故障会释放监听端口，旧隧道结束不再覆盖失败状态，支持安全重启。 | The bridge retries transient socket errors with exponential backoff from 10 ms to 1 s. Five consecutive failures trigger YL3001. Cage Guard requires fresh verification after recovery. Fatal errors release the listening port for a safe restart, and closing old tunnels no longer overwrites the failure state. |
 
 ## v2.1.0
 

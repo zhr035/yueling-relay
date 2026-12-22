@@ -13,6 +13,8 @@ internal sealed class ConnectionRegistry(RouteSnapshotStore store, string appKey
     private string AppKey => appKey;
     internal volatile string AppName = appName;
     private BindingState state;
+    private string? address;
+    private long listenerRevision;
     private ErrorCode? error;
     private string? last;
     private ErrorCode? breaker;
@@ -21,6 +23,8 @@ internal sealed class ConnectionRegistry(RouteSnapshotStore store, string appKey
     public ErrorCode? BreakerError { get { lock (sync) return breaker; } }
     public RouteSnapshot Current => store.Current;
     public bool NeedsApproval { get { lock (sync) return guarded && verified != store.Current.Generation; } }
+    // A probe may span a listener failure without any change to the route.
+    public long? ListenerRevision { get { lock (sync) return state == BindingState.Failed ? null : listenerRevision; } }
     public void ResetBreaker() { lock (sync) breaker = null; }
 
     public void InvalidateApproval() { lock (sync) verified = null; }
@@ -36,11 +40,12 @@ internal sealed class ConnectionRegistry(RouteSnapshotStore store, string appKey
         }
     }
 
-    public bool Approve(long generation, bool reset)
+    public bool Approve(long generation, long revision, bool reset)
     {
         lock (sync)
         {
-            if (generation != store.Current.Generation) return false;
+            if (state == BindingState.Failed || revision != listenerRevision || generation != store.Current.Generation)
+                return false;
             verified = generation;
             if (reset) breaker = null;
             return true;
@@ -115,14 +120,19 @@ internal sealed class ConnectionRegistry(RouteSnapshotStore store, string appKey
         }
     }
 
-    public void SetState(BindingState next, ErrorCode? failure = null)
+    public void SetState(BindingState next, ErrorCode? failure = null, string? address = null)
     {
         lock (sync)
         {
             state = next;
+            this.address = address;
             error = failure;
             last = null;
-            if (next == BindingState.Unbound) verified = null;
+            if (next is BindingState.Failed or BindingState.Unbound)
+            {
+                listenerRevision++;
+                verified = null;
+            }
         }
     }
 
@@ -130,7 +140,7 @@ internal sealed class ConnectionRegistry(RouteSnapshotStore store, string appKey
     {
         lock (sync)
         {
-            if (item.Route.Generation != store.Current.Generation) return;
+            if (state is BindingState.Failed or BindingState.Unbound || item.Route.Generation != store.Current.Generation) return;
             last = $"{item.Method} {item.Record().TargetHost}";
             state = BindingState.Bound;
             error = null;
@@ -144,7 +154,8 @@ internal sealed class ConnectionRegistry(RouteSnapshotStore store, string appKey
             active.Remove(item.Id);
             recent.Enqueue(item.Record(failure, true));
             if (recent.Count > 100) recent.Dequeue();
-            if (item.Route.Generation == store.Current.Generation && failure is >= ErrorCode.YL3010 and <= ErrorCode.YL3015)
+            if (state is not (BindingState.Failed or BindingState.Unbound) &&
+                item.Route.Generation == store.Current.Generation && failure is >= ErrorCode.YL3010 and <= ErrorCode.YL3015)
             {
                 state = BindingState.Degraded;
                 error = failure;
@@ -154,7 +165,7 @@ internal sealed class ConnectionRegistry(RouteSnapshotStore store, string appKey
         }
     }
 
-    public BridgeStatus Status(string? address, long total)
+    public BridgeStatus Status(long total)
     {
         lock (sync)
         {
@@ -195,7 +206,7 @@ internal sealed class ConnectionRegistry(RouteSnapshotStore store, string appKey
             if (guarded) mode = SwitchMode.ReconnectOld;
             generation = checked(store.Current.Generation + 1);
             store.Exchange(next with { Generation = generation });
-            if (state is BindingState.Bound or BindingState.Degraded) SetState(BindingState.Listening);
+            if (state is BindingState.Bound or BindingState.Degraded) SetState(BindingState.Listening, address: address);
         }
         int closed = mode == SwitchMode.ReconnectOld ? await CloseAsync(null, ct, generation) : 0;
         lock (sync) return new(generation, next.ProfileId, Old(generation), closed);

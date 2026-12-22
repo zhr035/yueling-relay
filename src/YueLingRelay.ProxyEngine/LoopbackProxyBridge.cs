@@ -15,11 +15,14 @@ public sealed class LoopbackProxyBridge(RouteSnapshotStore? routes = null, IUpst
     private readonly SemaphoreSlim gate = new(1, 1);
     private CancellationTokenSource? lifetime;
     private Task? serving;
-    private volatile IPEndPoint? endpoint;
     private long total;
     private bool disposed;
 
     internal ConnectionRegistry Registry => registry;
+    internal Func<TcpListener, CancellationToken, ValueTask<TcpClient>> AcceptAsync { get; init; } =
+        static (listener, token) => listener.AcceptTcpClientAsync(token);
+    internal Func<int, CancellationToken, Task> DelayAsync { get; init; } = Task.Delay;
+    internal Task? Serving => serving;
     public ErrorCode? BreakerError => registry.BreakerError;
     public bool IsBreakerTripped => BreakerError != null;
     public async Task<int> TripBreakerAsync(ErrorCode code, CancellationToken ct = default)
@@ -30,7 +33,7 @@ public sealed class LoopbackProxyBridge(RouteSnapshotStore? routes = null, IUpst
     }
     public void ResetBreaker() => registry.ResetBreaker();
 
-    public BridgeStatus Status => registry.Status(endpoint?.ToString(), Interlocked.Read(ref total));
+    public BridgeStatus Status => registry.Status(Interlocked.Read(ref total));
     public BridgeConnectionsSnapshot GetConnectionsSnapshot() => registry.Snapshot();
     public Task<SwitchResult> SwitchRouteAsync(RouteSnapshot next, SwitchMode mode, CancellationToken ct = default) =>
         registry.SwitchAsync(next, mode, ct);
@@ -44,21 +47,31 @@ public sealed class LoopbackProxyBridge(RouteSnapshotStore? routes = null, IUpst
         try
         {
             ObjectDisposedException.ThrowIf(disposed, this);
-            if (lifetime != null) return;
+            if (lifetime != null)
+            {
+                if (!serving!.IsCompleted && Status.BindingState != BindingState.Failed) return;
+                await DrainAsync().ConfigureAwait(false);
+                cancellationToken.ThrowIfCancellationRequested();
+            }
             var listener = new TcpListener(IPAddress.Loopback, 0) { ExclusiveAddressUse = true };
-            try { listener.Start(); }
+            IPEndPoint local;
+            try
+            {
+                listener.Start();
+                local = (IPEndPoint)listener.LocalEndpoint;
+                if (!Transport.Listeners.TryAdd(local.Port, 0))
+                    throw new InvalidOperationException("Listener already registered.");
+            }
             catch
             {
                 listener.Stop();
                 registry.SetState(BindingState.Failed, ErrorCode.YL3001);
                 throw;
             }
-            registry.SetState(BindingState.Listening);
-            endpoint = (IPEndPoint)listener.LocalEndpoint;
-            Transport.Listeners.TryAdd(endpoint.Port, 0);
+            registry.SetState(BindingState.Listening, address: local.ToString());
             lifetime = new();
             var token = lifetime.Token;
-            serving = Task.Run(() => ServeAsync(listener, token));
+            serving = Task.Run(() => ServeAsync(listener, local, token));
         }
         finally { gate.Release(); }
     }
@@ -72,42 +85,79 @@ public sealed class LoopbackProxyBridge(RouteSnapshotStore? routes = null, IUpst
         try
         {
             disposed |= dispose;
-            if (lifetime == null) return;
-            using var source = lifetime;
-            lifetime = null;
-            int port = endpoint!.Port;
-            endpoint = null;
-            await source.CancelAsync().ConfigureAwait(false);
-            try { await serving!.ConfigureAwait(false); }
-            finally { Transport.Listeners.TryRemove(port, out _); }
-            registry.SetState(BindingState.Unbound);
+            if (lifetime != null) await DrainAsync().ConfigureAwait(false);
+            else if (Status.BindingState == BindingState.Failed) registry.SetState(BindingState.Unbound);
         }
         finally { gate.Release(); }
     }
 
-    private async Task ServeAsync(TcpListener listener, CancellationToken token)
+    // Only lifecycle callers take gate. The listener owns socket cleanup and never waits on gate.
+    private async Task DrainAsync()
+    {
+        using var source = lifetime!;
+        await ObserveAsync(source.CancelAsync(), "Listener cancellation", source.Token).ConfigureAwait(false);
+        await ObserveAsync(serving!, "Listener drain", source.Token).ConfigureAwait(false);
+        serving = null;
+        lifetime = null;
+        registry.SetState(BindingState.Unbound);
+    }
+
+    private static async Task ObserveAsync(Task task, string operation, CancellationToken token)
+    {
+        try { await task.ConfigureAwait(false); }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { /* normal shutdown */ }
+        catch (Exception ex) { Trace.TraceError("{0}: {1}", operation, ex.GetType().Name); }
+    }
+
+    private async Task ServeAsync(TcpListener listener, IPEndPoint local, CancellationToken token)
     {
         var pending = new List<Task>();
-        var local = (IPEndPoint)listener.LocalEndpoint;
+        const int threshold = 5, initialDelay = 10;
+        int failures = 0, delay = initialDelay;
+        string? fatalError = null;
         try
         {
             while (!token.IsCancellationRequested)
             {
-                pending.RemoveAll(task => task.IsCompletedSuccessfully);
+                pending.RemoveAll(task => task.IsCompleted);
                 if (pending.Count >= 256)
                 {
-                    await await Task.WhenAny(pending);
+                    await Task.WhenAny(pending);
                     continue;
                 }
-                var client = await listener.AcceptTcpClientAsync(token);
+                TcpClient client;
+                try { client = await AcceptAsync(listener, token); }
+                catch (SocketException ex) when (!token.IsCancellationRequested)
+                {
+                    if (failures < threshold && ++failures == threshold)
+                        registry.SetState(BindingState.Failed, ErrorCode.YL3001, local.ToString());
+                    Trace.TraceWarning("Listener: {0} ({1})", ex.GetType().Name, ex.SocketErrorCode);
+                    await DelayAsync(delay, token);
+                    delay = Math.Min(delay * 2, 1000);
+                    continue;
+                }
+                if (failures == threshold) registry.SetState(BindingState.Listening, address: local.ToString());
+                failures = 0;
+                delay = initialDelay;
                 Interlocked.Increment(ref total);
-                pending.Add(HandleAsync(client, local, token));
+                pending.Add(ObserveAsync(HandleAsync(client, local, token), "Connection", token));
             }
         }
-        catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
+        catch (Exception ex) when (token.IsCancellationRequested &&
+            ex is OperationCanceledException or ObjectDisposedException or SocketException) { /* normal shutdown */ }
+        catch (Exception ex)
+        {
+            fatalError = ex.GetType().Name;
+        }
         finally
         {
             listener.Stop();
+            Transport.Listeners.TryRemove(local.Port, out _);
+            if (fatalError != null)
+            {
+                registry.SetState(BindingState.Failed, ErrorCode.YL3001);
+                Trace.TraceError("Listener: {0}", fatalError);
+            }
             await Task.WhenAll(pending);
         }
     }
