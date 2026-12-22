@@ -73,11 +73,12 @@ public sealed class HttpProxyUpstreamConnector(ICredentialProvider? provider = n
     private static string Authority(string host, int port) => host.Contains(':') ? $"[{host}]:{port}" : $"{host}:{port}";
 
     internal static async Task<(int Status, ReadOnlyMemory<byte> Header, ReadOnlyMemory<byte> Prefix)> ResponseAsync(
-        Stream stream, CancellationToken ct, bool proxy = true, bool plainHttp = false)
+        Stream stream, CancellationToken ct, bool proxy = true, bool plainHttp = false,
+        ReadOnlyMemory<byte> pending = default)
     {
         try
         {
-            var (header, prefix) = await ProxyRequest.ReadHeaderAsync(stream, ct);
+            var (header, prefix) = await ProxyRequest.ReadHeaderAsync(stream, ct, pending);
             var lines = Encoding.Latin1.GetString(header.Span[..^4]).Split("\r\n", plainHttp ? int.MaxValue : 2);
             var line = lines[0].Split(' ', 3);
             if (line.Length < 2 || line[0] is not ("HTTP/1.0" or "HTTP/1.1") || line[1].Length != 3 ||

@@ -63,10 +63,11 @@ public sealed class CageSentinel : ICageGuard, IAsyncDisposable
         Invalidate(reason);
     }
 
-    internal void CredentialChanged(string profileId)
+    internal bool CredentialChanged(IReadOnlySet<string> profileIds)
     {
-        if (Candidates(bridge.Registry.Current).Any(n => n.ProfileId == profileId))
-            Invalidate(CageTripReason.None);
+        if (!Candidates(bridge.Registry.Current).Any(n => profileIds.Contains(n.ProfileId))) return false;
+        Invalidate(CageTripReason.None);
+        return true;
     }
 
     internal void Invalidate(CageTripReason reason)

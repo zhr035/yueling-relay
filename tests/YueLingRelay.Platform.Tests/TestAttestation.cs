@@ -4,6 +4,7 @@ using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 // Fresh keys per handler. The client receives only the CA certificates and log public key.
 internal sealed class TestAttestation : IDisposable
@@ -115,11 +116,12 @@ internal sealed class TestAttestation : IDisposable
         byte[] leafHash = SHA256.HashData((byte[])[0, .. Convert.FromBase64String(body)]);
         byte[] sibling = SHA256.HashData("other leaf"u8);
         var rootHash = Convert.ToBase64String(SHA256.HashData((byte[])[1, .. sibling, .. leafHash]));
-        string checkpoint = $"rekor.sigstore.dev - 123\n2\n{rootHash}\n";
+        string shard = fault == "origin" ? "invalid" : "123";
+        string checkpoint = $"rekor.sigstore.dev - {shard}\n2\n{rootHash}\n";
         byte[] note = [.. SHA256.HashData(PublicKey)[..4], .. log.SignData(Encoding.UTF8.GetBytes(checkpoint), HashAlgorithmName.SHA256, der)];
         if (fault == "checkpoint") note[^1] ^= 1;
         if (fault == "merkle") sibling[^1] ^= 1;
-        var entry = new
+        var entry = JsonSerializer.SerializeToNode(new
         {
             logIndex = logIndex.ToString(), integratedTime = integratedTime.ToString(),
             logId = new { keyId = fault == "logId" ? new byte[32] : SHA256.HashData(PublicKey) },
@@ -130,7 +132,12 @@ internal sealed class TestAttestation : IDisposable
                 logIndex = "1", treeSize = "2", hashes = new[] { sibling }, rootHash,
                 checkpoint = new { envelope = checkpoint + $"\n— rekor.sigstore.dev {Convert.ToBase64String(note)}\n" }
             }
-        };
+        })!.AsObject();
+        var proof = entry["inclusionProof"]!.AsObject();
+        if (fault == "missingProof") entry.Remove("inclusionProof");
+        if (fault == "missingCheckpoint") proof.Remove("checkpoint");
+        if (fault == "missingEnvelope") proof["checkpoint"]!.AsObject().Remove("envelope");
+        if (fault == "missingHashes") proof.Remove("hashes");
         var rawBytes = leaf.RawData;
         if (fault == "certificate") rawBytes[^1] ^= 1;
         var bundle = new

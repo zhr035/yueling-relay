@@ -305,6 +305,11 @@ function Lane({
     Failed: t('启动失败', 'Start failed'),
   }
   const ready = app && (app.isCli || app.capabilities.supportsAliasLaunch || app.capabilities.supportsExeLaunch)
+  const canLaunchWithAuth = c.isolated && app?.kind === 'GeminiCli' && app.executable.toLowerCase().endsWith('.cmd')
+  const authNotice = t(
+    '临时随机凭据仅写入本次受管子进程的代理环境变量，不写入全局系统环境、配置、日志或备份。同 Windows 账户下的其他代码仍可能读取进程环境，子进程也可能继续传递这些变量。',
+    'Temporary random credentials go only into the proxy variables of this managed child process. They stay out of the global environment, settings, logs and backups. Other code running under the same Windows account may read the process environment. Child processes may pass these variables on.',
+  )
   const save = (mode?: 'Graceful' | 'ReconnectOld') =>
     run(async () => {
       const result = mode
@@ -378,6 +383,7 @@ function Lane({
             : t('进程身份未证实', 'Process identity unconfirmed')}
         </span>
       </div>
+      {c.localProxyAuthActive && <p className="warn">{authNotice}</p>}
       <div className="readings">
         <div>
           {c.isolated ? t('独立专用通道', 'Dedicated channel') : t('共享通道', 'Shared channel')} ·{' '}
@@ -481,7 +487,7 @@ function Lane({
         <button disabled={structural} onClick={() => save('ReconnectOld')}>
           {t('立即生效（重连旧连接）', 'Switch now (reconnect)')}
         </button>
-        {c.isolated && app?.kind === 'GeminiCli' && app.executable.toLowerCase().endsWith('.cmd') && (
+        {canLaunchWithAuth && (
           <button disabled={c.cageState === 'Tripped'} onClick={() => launch(true, app, true)}>
             {t('带临时认证启动 · 旧口令失效', 'Launch with temporary auth · revokes previous password')}
           </button>
@@ -491,6 +497,7 @@ function Lane({
           {t('启动应用', 'Launch app')}
         </button>
       </div>
+      {canLaunchWithAuth && !c.localProxyAuthActive && <p className="warn">{authNotice}</p>}
       {c.isolated && (
         <LaneActions
           {...props}

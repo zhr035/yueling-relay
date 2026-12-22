@@ -228,6 +228,56 @@ public sealed class CageStabilityTests : IDisposable
     }
 
     [Fact]
+    public async Task ReplacingAnIdenticalAuthNodeRevokesApprovalAndCachedChecksOnlyOnReplacement()
+    {
+        var auth = Node with { AuthType = ProxyAuthType.Basic };
+        var settings = Settings with { Profiles = [Profile.Direct, auth] };
+        var probe = new Probe();
+        var shared = new SharedEgressProbe(probe.ProbeAsync, new Clock());
+        await using var pool = new AppBridgePool(probe: shared);
+        var bridge = pool.GlobalBridge;
+        await pool.SyncSettingsAsync(settings, SwitchMode.Graceful, Ct);
+        Assert.True(await pool.GlobalCage.VerifyNowAsync(Ct));
+        var generation = bridge.Status.Generation;
+        async Task Measure() => await shared.ProbeAsync(auth.ToRoute(), false, null, Ct);
+        await Measure();
+        var calls = probe.ProxyCalls;
+        await pool.SyncSettingsAsync(settings, SwitchMode.Graceful, Ct);
+        await Measure();
+        Assert.Equal(calls, probe.ProxyCalls);
+        Assert.False(bridge.Registry.NeedsApproval);
+        Assert.Equal(generation, bridge.Status.Generation);
+        await pool.SyncBackupAsync(settings);
+        Assert.True(bridge.Registry.NeedsApproval);
+        Assert.Equal(generation + 1, bridge.Status.Generation);
+        await Measure();
+        Assert.Equal(calls + 1, probe.ProxyCalls);
+    }
+
+    [Fact]
+    public async Task ProfileRemovalAndReadditionDiscardCachedChecksWithoutChangingUnrelatedRoute()
+    {
+        var probe = new Probe();
+        var shared = new SharedEgressProbe(probe.ProbeAsync, new Clock());
+        await using var pool = new AppBridgePool(probe: shared);
+        var extra = Node with { Id = "unused" };
+        var expanded = Settings with { Profiles = [Profile.Direct, Node, extra] };
+        await pool.SyncSettingsAsync(expanded, SwitchMode.Graceful, Ct);
+        Assert.True(await pool.GlobalCage.VerifyNowAsync(Ct));
+        var generation = pool.GlobalBridge.Status.Generation;
+        await shared.ProbeAsync(extra.ToRoute(), false, null, Ct);
+        foreach (var next in new[] { Settings, expanded })
+        {
+            var before = probe.ProxyCalls;
+            await pool.SyncSettingsAsync(next, SwitchMode.Graceful, Ct);
+            await shared.ProbeAsync(extra.ToRoute(), false, null, Ct);
+            Assert.Equal(before + 1, probe.ProxyCalls);
+            Assert.False(pool.GlobalBridge.Registry.NeedsApproval);
+            Assert.Equal(generation, pool.GlobalBridge.Status.Generation);
+        }
+    }
+
+    [Fact]
     public async Task CancelOneWaiterAndDisallowOldNetworkCompletionFromReplacingFreshResult()
     {
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -279,6 +329,7 @@ public sealed class CageStabilityTests : IDisposable
         List<string> hosts = [];
         var http = Http(clock, request =>
         {
+            Assert.Equal($"YueLingRelay/{VersionInfo.CurrentVersion}", request.Headers.UserAgent.ToString());
             string host = request.RequestUri!.Host;
             hosts.Add(host);
             if (host == "ipinfo.io")

@@ -13,6 +13,8 @@ internal sealed class ProcessConnectionBudget(ConnectionLimits limits)
 
     internal sealed class Lane(ProcessConnectionBudget process)
     {
+        internal Lane CreateSibling() => new(process);
+
         private int handshakes, tunnels;
 
         internal (int Handshakes, int Tunnels, int ProcessHandshakes, int ProcessTunnels) Usage

@@ -15,7 +15,7 @@ public sealed record Profile(string Id, string Name, ProxyProtocol Protocol, str
     public const string PurityCredentialId = "__yueling_ipapi_key__";
 
     public RouteSnapshot ToRoute() => new(Protocol == ProxyProtocol.Direct ? new(Protocol) : new(Protocol, Host, Port),
-        ProfileId: Id, ProfileName: Name, AuthType: AuthType, DnsMode: DnsMode);
+        ProfileId: Id, ProfileName: Name, AuthType: AuthType, DnsMode: DnsMode, HasCredential: HasCredential);
 
     public static Profile Direct => new("direct", "Direct", ProxyProtocol.Direct, "", 0, "");
 

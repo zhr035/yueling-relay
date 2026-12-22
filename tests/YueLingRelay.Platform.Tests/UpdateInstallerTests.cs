@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Net;
+using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -32,6 +33,8 @@ public sealed partial class UpdateInstallerTests : IDisposable
     {
         public readonly TestAttestation Proof = new();
         public string Fault = "";
+        public string? DuplicateAsset;
+        public Func<CancellationToken, Task>? OnMetadata;
         public byte[] Package = Payload;
         public string Manifest = $"{Digest}  {Setup}\r\n{Digest} *{Zip}\n";
         public string? Redirect;
@@ -57,8 +60,8 @@ public sealed partial class UpdateInstallerTests : IDisposable
             if (uri.Host == "api.ipapi.is") Keyed = uri.Query == "?key=private-canary";
             HttpResponseMessage Body(string data) => new(HttpStatusCode.OK) { Content = new StringContent(data) };
             if (uri.Host == "api.ipapi.is")
-                return Body("""{"ip":"1.2.3.4","location":{"country_code":"US"},"is_vpn":true}""");
-            if (uri.Host.EndsWith(".ai") || uri.Host == "chatgpt.com") return Body("ip=1.2.3.4\nloc=US");
+                return Body("""{"ip":"198.51.100.4","location":{"country_code":"US"},"is_vpn":true}""");
+            if (uri.Host.EndsWith(".ai") || uri.Host == "chatgpt.com") return Body("ip=198.51.100.4\nloc=US");
             if (uri.Host is not ("api.github.com" or "github.com" or "ghfast.top" or "mirror.example" or
                 "gh-proxy.com" or "objects.githubusercontent.com" or "release-assets.githubusercontent.com"))
                 return new(HttpStatusCode.Unauthorized);
@@ -76,12 +79,17 @@ public sealed partial class UpdateInstallerTests : IDisposable
             if (uri.Host == "api.github.com" && FailFirstCheck && Requests.Count == 1)
                 throw new HttpRequestException("Unavailable bridge");
             if (uri.Host == "api.github.com")
-                return Body(JsonSerializer.Serialize(new { tag_name = "v2.3.0", assets = new[]
+            {
+                if (OnMetadata != null) await OnMetadata(ct);
+                var assets = new[]
                 {
                     new { name = PortableOnly ? "other" : Setup, browser_download_url = SetupUrl, size = Payload.Length },
                     new { name = Zip, browser_download_url = Base + Zip, size = Payload.Length },
                     new { name = "SHA256SUMS.txt", browser_download_url = Base + "SHA256SUMS.txt", size = Manifest.Length }
-                }}));
+                }.ToList();
+                if (DuplicateAsset != null) assets.Add(assets.Single(a => a.name == DuplicateAsset));
+                return Body(JsonSerializer.Serialize(new { tag_name = "v2.3.0", assets }));
+            }
             if (uri.AbsoluteUri == Base + "SHA256SUMS.txt") return Body(Manifest);
             if (uri.Host == "github.com" && ForceMirror) throw new HttpRequestException("offline");
             if (uri.Host == "github.com" && Redirect != null)
@@ -118,6 +126,95 @@ public sealed partial class UpdateInstallerTests : IDisposable
         Assert.Equal(Payload.Length, check.InstallerSizeBytes);
         Assert.Equal(Base + Zip, check.PortableDownloadUrl);
         Assert.Equal(Base + "SHA256SUMS.txt", check.ChecksumsDownloadUrl);
+    }
+
+    [Theory]
+    [InlineData("handshake")]
+    [InlineData("tunnel")]
+    [InlineData("cancel")]
+    [InlineData("failure")]
+    public async Task TemporaryUpdateSharesProcessBudgetAndReleasesIt(string scenario)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var ct = deadline.Token;
+        using var upstream = new TcpListener(IPAddress.Loopback, 0) { ExclusiveAddressUse = true };
+        upstream.Start();
+        var store = new AtomicSettingsStore(Path.Combine(root.FullName, "config"));
+        await store.UpdateAsync(s => s with
+        {
+            ActiveProfileId = "A",
+            Rules = [new("r", "Local", true, 0, YueLingRelay.Core.MatchType.Default, "", RuleAction.Direct)],
+            Profiles = [Profile.Direct, new("A", "A", ProxyProtocol.Http, "127.0.0.1",
+                ((IPEndPoint)upstream.LocalEndpoint).Port, "")]
+        }, ct);
+        await using var pool = new AppBridgePool(new ConnectionLimits(1, 1, 1, 1));
+        var global = pool.GlobalBridge;
+        var host = new HostBridge(global, new InstallationDiscovery(), new WindowsEnvironmentInspector(new MemoryEnvironment()),
+            store, pool: pool);
+        await global.StartAsync(ct);
+        using var regular = new TcpClient();
+        using var update = new TcpClient();
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var request = System.Text.Encoding.ASCII.GetBytes($"CONNECT {upstream.LocalEndpoint} HTTP/1.1\r\n\r\n");
+        bool full = scenario is "handshake" or "tunnel";
+        if (full)
+        {
+            await regular.ConnectAsync(IPEndPoint.Parse(global.Status.Address!), ct);
+            if (scenario == "tunnel")
+                await regular.GetStream().WriteAsync(request, ct);
+            while (global.Capacity.Usage != (scenario == "tunnel" ? (0, 1, 0, 1) : (1, 0, 1, 0))) await Task.Delay(5, ct);
+        }
+        IProxyBridge? owned = null;
+        await using var service = new UpdateInstallerService(new(handler), root.FullName,
+            temporaryBridge: async token => owned = await host.TemporaryBridgeAsync(token));
+        handler.OnMetadata = async token =>
+        {
+            await update.ConnectAsync(IPEndPoint.Parse(owned!.Status.Address!), token);
+            if (full)
+            {
+                await update.GetStream().WriteAsync(request, token);
+                using var reader = new StreamReader(update.GetStream());
+                Assert.Equal("HTTP/1.1 503 Service Unavailable", await reader.ReadLineAsync(token));
+                Assert.Equal("X-YueLing-Error: YL3022", await reader.ReadLineAsync(token));
+                return;
+            }
+            if (scenario == "failure")
+            {
+                await update.GetStream().WriteAsync(request, token);
+                using var reader = new StreamReader(update.GetStream(), leaveOpen: true);
+                Assert.Equal("HTTP/1.1 200 Connection Established", await reader.ReadLineAsync(token));
+                Assert.Equal((0, 0, 0, 1), global.Capacity.Usage);
+            }
+            else
+            {
+                var local = Assert.IsType<LoopbackProxyBridge>(owned);
+                while (local.Capacity.Usage.Handshakes == 0) await Task.Delay(5, token);
+                Assert.Equal((0, 0, 1, 0), global.Capacity.Usage);
+            }
+            if (scenario == "cancel") stop.Cancel();
+            token.ThrowIfCancellationRequested();
+            handler.SetupUrl = Base + "invalid";
+        };
+        var check = service.CheckAsync(new(), null, stop.Token);
+        if (scenario == "cancel") await Assert.ThrowsAnyAsync<OperationCanceledException>(() => check);
+        else if (full) Assert.Null((await check).Error);
+        else Assert.Equal("YL4104", (await check).Error);
+        Assert.Null(owned!.Status.Address);
+        await global.StopAsync(ct);
+        Assert.Equal((0, 0, 0, 0), global.Capacity.Usage);
+    }
+
+    [Theory]
+    [InlineData(Setup)]
+    [InlineData(Zip)]
+    [InlineData("SHA256SUMS.txt")]
+    public async Task DuplicateReleaseAssetsAreRejected(string name)
+    {
+        handler.DuplicateAsset = name;
+        await using var service = Service();
+        var result = await service.CheckAsync(new(UpdateRouteMode.DirectGitHub), null, default);
+        Assert.Equal("YL4104", result.Error);
+        Assert.False(result.HasUpdate);
     }
 
     [Fact]

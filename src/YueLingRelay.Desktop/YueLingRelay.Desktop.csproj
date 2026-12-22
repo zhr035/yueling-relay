@@ -9,6 +9,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Using Remove="System.Windows.Forms;System.Drawing" />
+    <InternalsVisibleTo Include="YueLingRelay.Platform.Tests" />
     <Content Include="Assets/yueling.ico" CopyToOutputDirectory="PreserveNewest" />
     <ProjectReference Include="../../src/YueLingRelay.Core/YueLingRelay.Core.csproj" />
     <ProjectReference Include="../../src/YueLingRelay.ProxyEngine/YueLingRelay.ProxyEngine.csproj" />

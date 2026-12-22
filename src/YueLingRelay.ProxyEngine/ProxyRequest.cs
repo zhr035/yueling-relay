@@ -17,10 +17,16 @@ internal sealed record ProxyRequest(string Host, int Port, byte[]? OriginHeader,
     }
 
     internal static async Task<(ReadOnlyMemory<byte> Header, ReadOnlyMemory<byte> Prefix)> ReadHeaderAsync(
-        Stream stream, CancellationToken token)
+        Stream stream, CancellationToken token, ReadOnlyMemory<byte> prefix = default)
     {
+        token.ThrowIfCancellationRequested();
+        int boundary = prefix.Span.IndexOf("\r\n\r\n"u8);
+        if (boundary >= 0 && boundary + 4 <= Limit)
+            return (prefix[..(boundary + 4)], prefix[(boundary + 4)..]);
+        if (prefix.Length >= Limit) throw new InvalidDataException("Header too large");
         byte[] buffer = new byte[Limit];
-        int used = 0;
+        prefix.CopyTo(buffer);
+        int used = prefix.Length;
         while (used < Limit)
         {
             int n = await stream.ReadAsync(buffer.AsMemory(used), token);

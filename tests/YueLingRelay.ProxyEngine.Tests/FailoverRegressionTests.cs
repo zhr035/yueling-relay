@@ -36,7 +36,7 @@ public sealed class FailoverRegressionTests : IAsyncDisposable
     private async Task StartAsync(string behavior, IUpstreamConnector? connector = null, string fallback = "200")
     {
         // Keep local HTTP filters from repairing malformed fields or substituting a valid 502.
-        if (behavior is "bad-status" or "bad-field")
+        if (behavior is "bad-status" or "bad-field" or "101")
         {
             primary.Certificate = MockHttpsProxyServer.Generate();
             connector = new CompositeUpstreamConnector(validation: (_, cert, _, _) => primary.Certificate.Equals(cert));
@@ -157,6 +157,72 @@ public sealed class FailoverRegressionTests : IAsyncDisposable
         Assert.Equal(new ProfileHealth(HealthState.Healthy), bridge.Health.Get("B"));
     }
 
+    private const string Continue = "HTTP/1.1 100 Continue\r\n\r\n";
+    private const string Hints = "HTTP/1.1 103 Early Hints\r\nLink: </a>\r\n\r\n";
+    private static readonly string LargeHints = "HTTP/1.1 103 Early Hints\r\nX-Pad: " + new string('x', 14000) + "\r\n\r\n";
+
+    [Theory]
+    [InlineData("100-200", 1, null)]
+    [InlineData("103-200", 1, null)]
+    [InlineData("100-407", 0, ErrorCode.YL3010)]
+    [InlineData("103-503", 0, null)]
+    [InlineData("100-eof", 0, ErrorCode.YL3012)]
+    [InlineData("100-short", 0, ErrorCode.YL3012)]
+    [InlineData("100-timeout", 0, ErrorCode.YL3004)]
+    [InlineData("nine", 0, ErrorCode.YL3012)]
+    [InlineData("large", 0, ErrorCode.YL3012)]
+    [InlineData("eight", 1, null)]
+    [InlineData("200", 1, null)]
+    [InlineData("101", 1, null)]
+    public async Task FinalResponseDeterminesHealthAndEvidence(string behavior, int established, ErrorCode? error)
+    {
+        await StartAsync(behavior);
+        string received = await ExchangeAsync(Post);
+        Assert.Equal(1, primary.Requests);
+        Assert.Equal(0, backup.Accepts);
+        Assert.Equal(established, bridge.Status.EstablishedTunnels);
+        var expected = error switch
+        {
+            ErrorCode.YL3010 => new ProfileHealth(HealthState.AuthError, 1, error),
+            null => new ProfileHealth(HealthState.Healthy),
+            _ => new ProfileHealth(HealthState.Degraded, 1, error)
+        };
+        Assert.Equal(expected, bridge.Health.Get("A"));
+        Assert.Equal(error, Assert.Single(bridge.GetConnectionsSnapshot().Recent).ErrorCode);
+        string interim = behavior switch
+        {
+            "200" or "101" => "",
+            "eight" or "nine" => string.Concat(Enumerable.Repeat(Hints, 8)),
+            "large" => string.Concat(Enumerable.Repeat(LargeHints, 4)),
+            _ => behavior.StartsWith("103-", StringComparison.Ordinal) ? Hints : Continue
+        };
+        string final = error != null ? "" : Upstream.Response(behavior switch
+        {
+            "103-503" => "503", "101" => "101", _ => "200"
+        }, "A");
+        Assert.Equal(interim.Length + final.Length, bridge.GetConnectionsSnapshot().TotalBytesReceived);
+        Assert.Equal(interim + final, received);
+    }
+
+    [Fact]
+    public async Task SplitContinueWaitsForFinalResponseBeforePromotion()
+    {
+        await StartAsync("split");
+        using var client = new TcpClient();
+        await client.ConnectAsync(IPEndPoint.Parse(bridge.Status.Address!), Token);
+        var stream = client.GetStream();
+        await stream.WriteAsync(Encoding.ASCII.GetBytes(Post), Token);
+        Assert.Equal(Continue, await MockHttpProxyServer.Header(stream, Token));
+        Assert.Equal((1, 0, 1, 0), bridge.Capacity.Usage);
+        Assert.False(bridge.Health.Get("A").Observed);
+        Assert.Equal(0, bridge.Status.EstablishedTunnels);
+        primary.SendFinal.SetResult();
+        using var reader = new StreamReader(stream);
+        Assert.Equal(Upstream.Response("200", "A"), await reader.ReadToEndAsync(Token));
+        Assert.Equal(1, bridge.Status.EstablishedTunnels);
+        Assert.Equal(0, backup.Accepts);
+    }
+
     private void AssertSinglePost()
     {
         Assert.Equal(1, primary.Requests);
@@ -269,6 +335,7 @@ public sealed class FailoverRegressionTests : IAsyncDisposable
         private int accepts, requests;
         public int Accepts => Volatile.Read(ref accepts);
         public TaskCompletionSource Received { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource SendFinal { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public int Requests => Volatile.Read(ref requests);
         public Task Serving { get; private set; } = Task.CompletedTask;
 
@@ -293,8 +360,9 @@ public sealed class FailoverRegressionTests : IAsyncDisposable
             Certificate?.Dispose();
         }
 
-        public static string Response(string status, string id) =>
-            $"HTTP/1.1 {status} Mock\r\nX-Upstream: {id}\r\nContent-Length: 1\r\n\r\n{id}";
+        public static string Response(string status, string id) => status == "101"
+            ? $"HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: fixture\r\n\r\n{id}"
+            : $"HTTP/1.1 {status} Mock\r\nX-Upstream: {id}\r\nContent-Length: 1\r\n\r\n{id}";
 
         private async Task ServeAsync(string behavior, CancellationToken ct)
         {
@@ -339,8 +407,23 @@ public sealed class FailoverRegressionTests : IAsyncDisposable
                         peer.LingerState = new(true, 0);
                         continue;
                     }
+                    if (behavior is "split" or "100-timeout")
+                    {
+                        await stream.WriteAsync(Encoding.ASCII.GetBytes(Continue + "HTTP/1."), ct);
+                        await SendFinal.Task.WaitAsync(ct);
+                    }
                     var reply = behavior switch
                     {
+                        "split" => Response("200", id)["HTTP/1.".Length..],
+                        "100-200" => Continue + Response("200", id),
+                        "103-200" => Hints + Response("200", id),
+                        "100-407" => Continue + Response("407", id),
+                        "103-503" => Hints + Response("503", id),
+                        "100-eof" => Continue,
+                        "100-short" => Continue + "HTTP/1.1 20",
+                        "eight" => string.Concat(Enumerable.Repeat(Hints, 8)) + Response("200", id),
+                        "nine" => string.Concat(Enumerable.Repeat(Hints, 9)),
+                        "large" => string.Concat(Enumerable.Repeat(LargeHints, 5)),
                         "truncated" => "HTTP/1.1 20",
                         "bad-status" => "HTTP/1.1 xyz Bad\r\n\r\n",
                         "bad-field" => "HTTP/1.1 200 OK\r\nMissingColon\r\n\r\n",

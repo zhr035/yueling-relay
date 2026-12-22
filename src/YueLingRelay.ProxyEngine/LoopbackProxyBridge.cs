@@ -29,6 +29,16 @@ public sealed class LoopbackProxyBridge(RouteSnapshotStore? routes = null, IUpst
     private bool disposed;
 
     internal ConnectionRegistry Registry => registry;
+
+    // The caller owns the temporary listener. Only its process quota is shared.
+    public LoopbackProxyBridge CreateTemporaryBridge(RouteSnapshot route, IUpstreamConnector? customConnector = null)
+    {
+        ObjectDisposedException.ThrowIf(disposed, this);
+        var store = new RouteSnapshotStore();
+        store.Exchange(route with { Generation = 1 });
+        return new(store, customConnector ?? upstream) { Capacity = Capacity.CreateSibling() };
+    }
+
     internal Func<TcpListener, CancellationToken, ValueTask<TcpClient>> AcceptAsync { get; init; } =
         static (listener, token) => listener.AcceptTcpClientAsync(token);
     internal Func<int, CancellationToken, Task> DelayAsync { get; init; } = Task.Delay;
@@ -233,6 +243,7 @@ public sealed class LoopbackProxyBridge(RouteSnapshotStore? routes = null, IUpst
     {
         using var owned = client;
         bool started = false;
+        bool wroteClientBytes = false;
         bool pendingBody = false;
         ConnectionRegistry.Entry? entry = null;
         ErrorCode? failure = null;
@@ -286,30 +297,45 @@ public sealed class LoopbackProxyBridge(RouteSnapshotStore? routes = null, IUpst
             async Task ReadResponse(CancellationToken ct)
             {
                 using var header = CancellationTokenSource.CreateLinkedTokenSource(setup.Token, ct);
+                ReadOnlyMemory<byte> pending = default;
+                int interimCount = 0, interimBytes = 0;
                 (int Status, ReadOnlyMemory<byte> Header, ReadOnlyMemory<byte> Prefix) response;
-                try
+                while (true)
                 {
-                    response = await HttpProxyUpstreamConnector.ResponseAsync(remote, header.Token, plainHttp: true);
-                }
-                catch (Exception ex) when (!ct.IsCancellationRequested && !entry.Stop.IsCancellationRequested &&
-                    ex is IOException or SocketException or OperationCanceledException)
-                {
-                    // Only the upstream response is pending here. Routing reports its own failures.
-                    var code = ex switch
+                    try
                     {
-                        ProxyException proxy => proxy.Code,
-                        OperationCanceledException => ErrorCode.YL3004,
-                        _ => ErrorCode.YL3012
-                    };
-                    Health.Report(entry.Selected.ProfileId, code);
-                    if (ex is OperationCanceledException) throw new ProxyException(code);
-                    throw;
+                        response = await HttpProxyUpstreamConnector.ResponseAsync(remote, header.Token,
+                            plainHttp: true, pending: pending);
+                        if (response.Status is 101 or >= 200) break;
+                        interimBytes += response.Header.Length;
+                        if (++interimCount > 8 || interimBytes > 64 * 1024)
+                            throw new ProxyException(ErrorCode.YL3012);
+                    }
+                    catch (Exception ex) when (!ct.IsCancellationRequested && !entry.Stop.IsCancellationRequested &&
+                        ex is IOException or SocketException or OperationCanceledException)
+                    {
+                        var code = ex switch
+                        {
+                            ProxyException proxy => proxy.Code,
+                            OperationCanceledException => ErrorCode.YL3004,
+                            _ => ErrorCode.YL3012
+                        };
+                        Health.Report(entry.Selected.ProfileId, code);
+                        if (ex is OperationCanceledException) throw new ProxyException(code);
+                        throw;
+                    }
+                    // Client write failures do not describe upstream health. Even a partial
+                    // interim write precludes appending a synthetic error response.
+                    wroteClientBytes = true;
+                    await stream.WriteAsync(response.Header, header.Token);
+                    entry.Count(response.Header.Length, false);
+                    pending = response.Prefix;
                 }
                 Health.Report(entry.Selected.ProfileId, null);
                 lease.Promote();
                 started = true;
                 // A gateway error must still reach the HTTP client, but cannot attest to a working tunnel.
-                if (response.Status is >= 200 and < 500) registry.Ready(entry);
+                if (response.Status < 500) registry.Ready(entry);
                 await stream.WriteAsync(response.Header, ct);
                 await stream.WriteAsync(response.Prefix, ct);
                 entry.Count(response.Header.Length + response.Prefix.Length, false);
@@ -344,7 +370,7 @@ public sealed class LoopbackProxyBridge(RouteSnapshotStore? routes = null, IUpst
                 entry.Dispose();
             }
         }
-        if (!started && failure.HasValue)
+        if (!started && !wroteClientBytes && failure.HasValue)
             await RespondAsync(client, failure.Value, pendingBody, token);
     }
 

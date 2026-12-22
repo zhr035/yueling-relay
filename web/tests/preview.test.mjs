@@ -100,6 +100,15 @@ test('local authentication and process identity remain separate in both language
     assert.match(html, t(/已启用本地临时认证/, /Temporary local authentication enabled/))
     assert.match(html, t(/本地认证未启用/, /Local authentication off/))
     assert.match(html, t(/进程身份未证实/, /Process identity unconfirmed/))
+    const channel = { ...channels[0], isolated: true }
+    const scan = { installations: [{ appKey: channel.appKey, kind: 'GeminiCli', isCli: true, executable: 'gemini.cmd' }] }
+    const before = render(Channels, { ...props, scan, channels: [channel] })
+    assert.match(before, t(/带临时认证启动/, /Launch with temporary auth/))
+    for (const view of [before, html]) {
+      assert.match(view, t(/仅写入本次受管子进程的代理环境变量/, /only into the proxy variables of this managed child process/))
+      assert.match(view, t(/不写入全局系统环境、配置、日志或备份/, /stay out of the global environment, settings, logs and backups/))
+      assert.match(view, t(/同 Windows 账户下的其他代码仍可能读取进程环境/, /same Windows account may read the process environment/))
+    }
   }
 })
 test('channel capacity refusal shows YL3022 and the reason in both languages', () => {

@@ -163,6 +163,27 @@ public sealed class CapacityAndReapingTests : IDisposable
     }
 
     [Fact]
+    public async Task TemporaryBridgeHasIndependentLaneButSharesBothProcessLimits()
+    {
+        await using var pool = SmallPool();
+        var global = pool.GlobalBridge;
+        await global.StartAsync(Token);
+        for (int i = 0; i < 4; i++) await Tunnel(global);
+        await Rejected(global);
+        await using (var temporary = pool.CreateTemporaryBridge(Profile.Direct.ToRoute()))
+        {
+            await temporary.StartAsync(Token);
+            await Tunnel(temporary);
+            await Tunnel(temporary);
+            Assert.Equal((0, 2, 0, 6), temporary.Capacity.Usage);
+            await Rejected(temporary);
+        }
+        Assert.Equal((0, 4, 0, 4), global.Capacity.Usage);
+        await global.StopAsync(Token);
+        Drained(global);
+    }
+
+    [Fact]
     public async Task SlowHeadersHitLaneThenSharedHandshakeLimitsAndRecover()
     {
         await using var pool = SmallPool();

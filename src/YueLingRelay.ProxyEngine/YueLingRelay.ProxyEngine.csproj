@@ -4,6 +4,7 @@
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="YueLingRelay.ProxyEngine.Tests" />
+    <InternalsVisibleTo Include="YueLingRelay.Platform.Tests" />
     <ProjectReference Include="../../src/YueLingRelay.Core/YueLingRelay.Core.csproj" />
   </ItemGroup>
 </Project>

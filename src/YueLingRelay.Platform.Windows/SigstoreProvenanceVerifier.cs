@@ -125,7 +125,7 @@ internal sealed class SigstoreProvenanceVerifier(byte[] rootDer, byte[] intermed
         log.ImportSubjectPublicKeyInfo(logSpki, out int consumed);
         var set = entry.GetProperty("inclusionPromise").GetProperty("signedEntryTimestamp").GetBytesFromBase64();
         Require(consumed == logSpki.Length && log.VerifyData(Encoding.UTF8.GetBytes(signed), set, HashAlgorithmName.SHA256, Der));
-        if (entry.TryGetProperty("inclusionProof", out var proof)) VerifyInclusion(log, body, proof);
+        VerifyInclusion(log, body, entry.GetProperty("inclusionProof"));
 
         using var document = JsonDocument.Parse(body, Strict);
         var record = document.RootElement;
@@ -169,7 +169,10 @@ internal sealed class SigstoreProvenanceVerifier(byte[] rootDer, byte[] intermed
         Require(last == 0 && Field(proof, "rootHash") == Convert.ToBase64String(hash));
         var lines = Field(proof.GetProperty("checkpoint"), "envelope").Split('\n');
         const string marker = "— rekor.sigstore.dev ";
-        Require(lines.Length == 6 && lines[0].StartsWith("rekor.sigstore.dev - ", StringComparison.Ordinal) &&
+        const string origin = "rekor.sigstore.dev - ";
+        Require(lines.Length == 6 && lines[0].StartsWith(origin, StringComparison.Ordinal) &&
+            long.TryParse(lines[0].AsSpan(origin.Length), NumberStyles.None, CultureInfo.InvariantCulture, out long shard) &&
+            shard > 0 && lines[0] == origin + shard.ToString(CultureInfo.InvariantCulture) &&
             lines[1] == size.ToString(CultureInfo.InvariantCulture) && lines[2] == Convert.ToBase64String(hash) &&
             lines[3] == "" && lines[4].StartsWith(marker, StringComparison.Ordinal) && lines[5] == "");
         var note = Encoding.UTF8.GetBytes($"{lines[0]}\n{lines[1]}\n{lines[2]}\n");

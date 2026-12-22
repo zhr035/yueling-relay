@@ -8,8 +8,8 @@ public sealed class PurityTests
     private const string Key = "canary+x&y";
     private sealed class Handler : HttpMessageHandler
     {
-        public string Pure = """{"ip":"1.2.3.4","countryCode":"JP","country":"Japan","region":"Tokyo","asn":123,"asOrganization":"A\nB","isResidential":true,"fraudScore":7}""";
-        public string Fallback = """{"ip":"1.2.3.4","country_code":"JP","connection":{"org":"Amazon","asn":16509}}""";
+        public string Pure = """{"ip":"198.51.100.4","countryCode":"JP","country":"Japan","region":"Tokyo","asn":123,"asOrganization":"A\nB","isResidential":true,"fraudScore":7}""";
+        public string Fallback = """{"ip":"198.51.100.4","country_code":"JP","connection":{"org":"Amazon","asn":16509}}""";
         public string Location = "JP";
         public int Claude = 401, OpenAi = 401, Gemini = 404, Antigravity = 429, Cursor = 403;
         public string OpenAiLocation = "US";
@@ -31,8 +31,8 @@ public sealed class PurityTests
             {
                 "my.ippure.com" => (200, Pure),
                 "ipwho.is" => (200, Fallback),
-                "api.ipapi.is" => (200, """{"ip":"1.2.3.4","location":{"country_code":"US","state":"WA"},"asn":{"asn":15,"org":"canary+x&y","type":"isp"},"company":{"abuser_score":"0.01 (Low)"},"is_tor":true,"is_abuser":true}"""),
-                "claude.ai" => (200, $"ip=1.2.3.5\nloc={Location}\ncolo=NRT\n"),
+                "api.ipapi.is" => (200, """{"ip":"198.51.100.4","location":{"country_code":"US","state":"WA"},"asn":{"asn":15,"org":"canary+x&y","type":"isp"},"company":{"abuser_score":"0.01 (Low)"},"is_tor":true,"is_abuser":true}"""),
+                "claude.ai" => (200, $"ip=198.51.100.5\nloc={Location}\ncolo=NRT\n"),
                 "chatgpt.com" => (200, $"loc={OpenAiLocation}\ncolo=LAX\n"),
                 "api.anthropic.com" => (Claude, ""),
                 "api.openai.com" => (OpenAi, ""),

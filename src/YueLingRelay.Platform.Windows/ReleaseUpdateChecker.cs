@@ -55,10 +55,12 @@ public sealed class ReleaseUpdateChecker(HttpMessageHandler? handler = null)
                 long? size = null, portableSize = null;
                 if (root.TryGetProperty("assets", out var assets))
                 {
+                    var seen = new HashSet<string>(StringComparer.Ordinal);
                     foreach (var asset in assets.EnumerateArray())
                     {
                         var name = asset.GetProperty("name").GetString();
                         if (name != prefix + "Setup.exe" && name != prefix + "portable.zip" && name != "SHA256SUMS.txt") continue;
+                        if (!seen.Add(name)) throw UnsafeUpdate();
                         var url = Download + tag + "/" + name;
                         if (!asset.TryGetProperty("browser_download_url", out var link) || link.GetString() != url)
                             throw UnsafeUpdate();

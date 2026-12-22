@@ -38,6 +38,11 @@ public sealed partial class UpdateInstallerTests
 
     [Theory]
     [InlineData("merkle")]
+    [InlineData("missingProof")]
+    [InlineData("missingCheckpoint")]
+    [InlineData("missingEnvelope")]
+    [InlineData("missingHashes")]
+    [InlineData("origin")]
     [InlineData("checkpoint")]
     [InlineData("missingSet")]
     [InlineData("media")]

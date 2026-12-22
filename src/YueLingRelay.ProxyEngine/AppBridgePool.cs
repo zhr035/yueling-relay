@@ -75,6 +75,15 @@ public sealed class AppBridgePool : IAsyncDisposable
         return new(bridge, cage);
     }
 
+    public LoopbackProxyBridge CreateTemporaryBridge(RouteSnapshot route, IUpstreamConnector? customConnector = null)
+    {
+        lock (sync)
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            return GlobalBridge.CreateTemporaryBridge(route, customConnector);
+        }
+    }
+
     public Lane GetOrCreateLane(string appKey)
     {
         lock (sync)
@@ -112,7 +121,8 @@ public sealed class AppBridgePool : IAsyncDisposable
     private static bool SameRoute(RouteSnapshot a, RouteSnapshot b)
     {
         static bool SameNode(RouteSnapshot x, RouteSnapshot y) => x.ProfileId == y.ProfileId &&
-            x.Profile == y.Profile && x.AuthType == y.AuthType && x.DnsMode == y.DnsMode;
+            x.Profile == y.Profile && x.AuthType == y.AuthType && x.DnsMode == y.DnsMode &&
+            x.HasCredential == y.HasCredential;
         if (!SameNode(a, b)) return false;
         var rules = a.Rules.Where(r => r.Enabled).ToArray();
         static (YueLingRelay.Core.MatchType, string, RuleAction, string?) Decision(RoutingRule rule) =>
@@ -138,29 +148,48 @@ public sealed class AppBridgePool : IAsyncDisposable
         (a with { AllowedCountries = b.AllowedCountries, BlockedCountries = b.BlockedCountries }) == b;
 
     public Task<SwitchResult> SyncSettingsAsync(RelaySettings settings, SwitchMode globalMode,
-        CancellationToken ct = default) => SyncAsync(settings, globalMode, null, ct);
+        CancellationToken ct = default) => SyncAsync(settings, globalMode, null, ct, replacing: false);
+
+    // A sanitized replacement can retain every visible field of an authenticated node.
+    public Task<SwitchResult> SyncBackupAsync(RelaySettings settings) =>
+        SyncAsync(settings, SwitchMode.Graceful, null, CancellationToken.None, replacing: true);
 
     // Editing a channel must not restore the configured route on any other live listener.
     public Task SyncChannelAsync(RelaySettings settings, string appKey, SwitchMode mode,
         CancellationToken ct = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(appKey);
-        return SyncAsync(settings, mode, appKey, ct);
+        return SyncAsync(settings, mode, appKey, ct, replacing: false);
+    }
+
+    private HashSet<string> CredentialChanges(RelaySettings next, bool replacing)
+    {
+        var previous = current.Profiles.ToDictionary(p => p.Id);
+        HashSet<string> changed = [];
+        foreach (var node in next.Profiles)
+        {
+            if (!previous.Remove(node.Id, out var old) ||
+                old.HasCredential != node.HasCredential || old.AuthType != node.AuthType ||
+                node.AuthType != ProxyAuthType.None && (replacing || old.ToRoute().Profile != node.ToRoute().Profile))
+                changed.Add(node.Id);
+        }
+        changed.UnionWith(previous.Keys);
+        return changed;
     }
 
     private async Task<SwitchResult> SyncAsync(RelaySettings settings, SwitchMode globalMode,
-        string? only, CancellationToken ct)
+        string? only, CancellationToken ct, bool replacing)
     {
         settings.Validate();
         List<Task> pending = [];
-        Task<SwitchResult> Apply(Lane lane, ClientChannelConfig? config)
+        Task<SwitchResult> Apply(Lane lane, ClientChannelConfig? config, bool revoked)
         {
             var policy = Policy(config);
             if (!SamePolicy(lane.Cage.Policy, policy)) lane.Cage.UpdatePolicy(policy);
             var bridge = lane.Bridge;
             if (config != null) bridge.Registry.AppName = config.DisplayName;
             var next = settings.SnapshotFor(config);
-            return bridge.Registry.SwitchAsync(next, globalMode, CancellationToken.None, SameRoute);
+            return bridge.Registry.SwitchAsync(next, globalMode, CancellationToken.None, revoked ? null : SameRoute);
         }
 
         Task<SwitchResult> result;
@@ -168,16 +197,21 @@ public sealed class AppBridgePool : IAsyncDisposable
         {
             ObjectDisposedException.ThrowIf(disposed, this);
             ct.ThrowIfCancellationRequested();
+            var changed = CredentialChanges(settings, replacing);
+            var revoked = InvalidateCredentials(changed);
             current = settings;
             var status = global.Bridge.Status;
-            result = only == null ? Apply(global, null) : Task.FromResult(new SwitchResult(
-                status.Generation, status.ActiveProfileId, status.OldGenerationTunnels, 0));
+            bool revokeGlobal = revoked.Contains(global);
+            result = only == null || revokeGlobal
+                ? Apply(global, null, revokeGlobal)
+                : Task.FromResult(new SwitchResult(status.Generation, status.ActiveProfileId, status.OldGenerationTunnels, 0));
             pending.Add(result);
             foreach (var (key, lane) in lanes.ToArray())
             {
-                if (only != null && !only.Equals(key, StringComparison.OrdinalIgnoreCase)) continue;
+                bool revokeLane = revoked.Contains(lane);
+                if (only != null && !only.Equals(key, StringComparison.OrdinalIgnoreCase) && !revokeLane) continue;
                 var config = settings.ClientChannels.SingleOrDefault(x => x.AppKey.Equals(key, StringComparison.OrdinalIgnoreCase));
-                if (config is { IsolateBridge: true }) pending.Add(Apply(lane, config));
+                if (config is { IsolateBridge: true }) pending.Add(Apply(lane, config, revokeLane));
                 else
                 {
                     lanes.Remove(key);
@@ -250,11 +284,20 @@ public sealed class AppBridgePool : IAsyncDisposable
 
     public void CredentialChanged(string profileId)
     {
-        lock (sync)
+        lock (sync) InvalidateCredentials([profileId]);
+    }
+
+    private HashSet<Lane> InvalidateCredentials(HashSet<string> changed)
+    {
+        HashSet<Lane> revoked = [];
+        if (changed.Count == 0) return revoked;
+        probe.CredentialChanged();
+        foreach (var lane in Select(null))
         {
-            probe.CredentialChanged();
-            foreach (var lane in Select(null)) lane.Cage.CredentialChanged(profileId);
+            if (lane.Cage.CredentialChanged(changed)) revoked.Add(lane);
+            foreach (var id in changed) lane.Bridge.Health.Reset(id);
         }
+        return revoked;
     }
 
     public void ResetHealth(string id)

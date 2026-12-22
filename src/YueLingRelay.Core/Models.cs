@@ -54,7 +54,8 @@ public sealed record ProxyProfile
 }
 
 public sealed record RouteSnapshot(ProxyProfile Profile, long Generation = 0, string ProfileId = "direct",
-    string ProfileName = "Direct", ProxyAuthType AuthType = ProxyAuthType.None, DnsMode DnsMode = DnsMode.Remote)
+    string ProfileName = "Direct", ProxyAuthType AuthType = ProxyAuthType.None, DnsMode DnsMode = DnsMode.Remote,
+    bool HasCredential = false)
 {
     public ProxyProfile Profile { get; } = Profile ?? throw new ArgumentNullException(nameof(Profile));
     public Profile[] Profiles { get; init; } = [];

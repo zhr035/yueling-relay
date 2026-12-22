@@ -24,14 +24,17 @@ public sealed partial class HostBridge
     private IPEndPoint? UpdateEndpoint() => IPEndPoint.TryParse(bridge.Status.Address ?? "", out var address)
         ? address : null;
 
-    private async Task<IProxyBridge?> TemporaryBridgeAsync(CancellationToken ct)
+    internal async Task<IProxyBridge?> TemporaryBridgeAsync(CancellationToken ct)
     {
         var settings = Store.Current;
         if (bridge.IsBreakerTripped || settings.ActiveProfileId == "direct") return null;
-        var temporary = new LoopbackProxyBridge(connector: new CompositeUpstreamConnector(new ConfiguredCredentials(Store, secrets)));
+        var route = settings.Snapshot();
+        var connector = new CompositeUpstreamConnector(new ConfiguredCredentials(Store, secrets));
+        var temporary = pool?.CreateTemporaryBridge(route, connector)
+            ?? (bridge as LoopbackProxyBridge)?.CreateTemporaryBridge(route, connector);
+        if (temporary == null) return null;
         try
         {
-            await temporary.SwitchRouteAsync(settings.Snapshot(), SwitchMode.Graceful, ct);
             await temporary.StartAsync(ct);
             return temporary;
         }

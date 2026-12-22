@@ -376,12 +376,12 @@ public sealed partial class HostBridge(IProxyBridge bridge, IInstallationDiscove
                 return Backups.PreviewImport(Backups.ReadImportFile(backupPath), Path.GetFileName(backupPath));
             case "config.importApply":
                 var appliedBackup = await Backups.ApplyImportAsync(Args<ImportToken>("token").Token, ct);
-                await SyncAsync(appliedBackup.Config.Settings);
+                await SyncBackupAsync(appliedBackup.Config.Settings);
                 return appliedBackup;
             case "config.listBackups": Empty(p); return Backups.ListBackups();
             case "config.restoreBackup":
                 var restored = await Backups.RestoreBackupAsync(Args<RestoreOptions>("fileName").FileName, ct);
-                await SyncAsync(restored.Config.Settings);
+                await SyncBackupAsync(restored.Config.Settings);
                 return new { restored.Config, previousBackupFile = restored.RollbackBackupFile };
             case "system.getBootstrap": Empty(p); return new { app = "YueLing Relay", version = VersionInfo.CurrentVersion, update = Installer.Latest, bridge = bridge.Status, config = result, hotkeyConflict = HotkeyConflict };
             case "settings.get": Empty(p); return result;
@@ -593,6 +593,10 @@ public sealed partial class HostBridge(IProxyBridge bridge, IInstallationDiscove
             default: throw new MissingMethodException();
         }
     }
+
+    // Once persisted, finish revocation even if the RPC deadline expires.
+    private Task<SwitchResult> SyncBackupAsync(RelaySettings settings) =>
+        pool?.SyncBackupAsync(settings) ?? SyncAsync(settings);
 
     private async Task<SettingsResult> SaveAsync(SaveProfile input, RelaySettings settings, CancellationToken ct)
     {

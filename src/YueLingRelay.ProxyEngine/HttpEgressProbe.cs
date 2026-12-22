@@ -82,7 +82,7 @@ public sealed class HttpEgressProbe : IEgressProbe
                         return ValueTask.FromResult(context.PlaintextStream);
                     }
                 }) { MaxResponseContentBufferSize = 32768 };
-                client.DefaultRequestHeaders.UserAgent.ParseAdd("YueLingRelay/2.1");
+                client.DefaultRequestHeaders.UserAgent.ParseAdd($"YueLingRelay/{VersionInfo.CurrentVersion}");
                 using var response = await client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, attempt.Token);
                 connected = true;
                 if (response.StatusCode is HttpStatusCode.TooManyRequests or HttpStatusCode.ServiceUnavailable)
