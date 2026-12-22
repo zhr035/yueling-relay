@@ -24,6 +24,7 @@ public sealed partial class ChannelTests
     [InlineData("idle")]
     [InlineData("scan")]
     [InlineData("invalid")]
+    [InlineData("101")]
     [InlineData("407")]
     [InlineData("502")]
     [InlineData("reject")]
@@ -125,6 +126,19 @@ public sealed partial class ChannelTests
                 }
                 break;
             case "invalid": await Connect(400); break;
+            case "101":
+                await socket.ConnectAsync(IPEndPoint.Parse(bridge.Status.Address!), ct);
+                await socket.GetStream().WriteAsync("POST http://example.invalid/ HTTP/1.1\r\nContent-Length: 0\r\n\r\n"u8.ToArray(), ct);
+                using (var proxy = await upstream.AcceptTcpClientAsync(ct))
+                {
+                    using var reader = new StreamReader(proxy.GetStream());
+                    Assert.StartsWith("POST http://example.invalid/ ", await reader.ReadLineAsync(ct));
+                    while (await reader.ReadLineAsync(ct) is { Length: > 0 }) { }
+                    await proxy.GetStream().WriteAsync(
+                        "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: fixture\r\n\r\n"u8.ToArray(), ct);
+                }
+                await socket.GetStream().CopyToAsync(Stream.Null, ct);
+                break;
             case "407": case "502": await Connect(int.Parse(scenario)); break;
             case "reject": await Connect(403); break;
             case "shared": case "connect": await Connect(200); break;

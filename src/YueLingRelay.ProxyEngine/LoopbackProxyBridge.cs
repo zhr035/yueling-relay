@@ -306,7 +306,8 @@ public sealed class LoopbackProxyBridge(RouteSnapshotStore? routes = null, IUpst
                     {
                         response = await HttpProxyUpstreamConnector.ResponseAsync(remote, header.Token,
                             plainHttp: true, pending: pending);
-                        if (response.Status is 101 or >= 200) break;
+                        if (response.Status == 101) throw new ProxyException(ErrorCode.YL3012);
+                        if (response.Status >= 200) break;
                         interimBytes += response.Header.Length;
                         if (++interimCount > 8 || interimBytes > 64 * 1024)
                             throw new ProxyException(ErrorCode.YL3012);
@@ -335,7 +336,7 @@ public sealed class LoopbackProxyBridge(RouteSnapshotStore? routes = null, IUpst
                 lease.Promote();
                 started = true;
                 // A gateway error must still reach the HTTP client, but cannot attest to a working tunnel.
-                if (response.Status < 500) registry.Ready(entry);
+                if (response.Status is >= 200 and < 500) registry.Ready(entry);
                 await stream.WriteAsync(response.Header, ct);
                 await stream.WriteAsync(response.Prefix, ct);
                 entry.Count(response.Header.Length + response.Prefix.Length, false);

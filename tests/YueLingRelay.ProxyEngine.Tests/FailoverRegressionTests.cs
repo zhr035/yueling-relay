@@ -36,7 +36,7 @@ public sealed class FailoverRegressionTests : IAsyncDisposable
     private async Task StartAsync(string behavior, IUpstreamConnector? connector = null, string fallback = "200")
     {
         // Keep local HTTP filters from repairing malformed fields or substituting a valid 502.
-        if (behavior is "bad-status" or "bad-field" or "101")
+        if (behavior is "bad-status" or "bad-field" || behavior.Contains("101", StringComparison.Ordinal))
         {
             primary.Certificate = MockHttpsProxyServer.Generate();
             connector = new CompositeUpstreamConnector(validation: (_, cert, _, _) => primary.Certificate.Equals(cert));
@@ -159,6 +159,7 @@ public sealed class FailoverRegressionTests : IAsyncDisposable
 
     private const string Continue = "HTTP/1.1 100 Continue\r\n\r\n";
     private const string Hints = "HTTP/1.1 103 Early Hints\r\nLink: </a>\r\n\r\n";
+    private const string Switching = "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: fixture\r\n\r\n";
     private static readonly string LargeHints = "HTTP/1.1 103 Early Hints\r\nX-Pad: " + new string('x', 14000) + "\r\n\r\n";
 
     [Theory]
@@ -173,7 +174,6 @@ public sealed class FailoverRegressionTests : IAsyncDisposable
     [InlineData("large", 0, ErrorCode.YL3012)]
     [InlineData("eight", 1, null)]
     [InlineData("200", 1, null)]
-    [InlineData("101", 1, null)]
     public async Task FinalResponseDeterminesHealthAndEvidence(string behavior, int established, ErrorCode? error)
     {
         await StartAsync(behavior);
@@ -191,15 +191,12 @@ public sealed class FailoverRegressionTests : IAsyncDisposable
         Assert.Equal(error, Assert.Single(bridge.GetConnectionsSnapshot().Recent).ErrorCode);
         string interim = behavior switch
         {
-            "200" or "101" => "",
+            "200" => "",
             "eight" or "nine" => string.Concat(Enumerable.Repeat(Hints, 8)),
             "large" => string.Concat(Enumerable.Repeat(LargeHints, 4)),
             _ => behavior.StartsWith("103-", StringComparison.Ordinal) ? Hints : Continue
         };
-        string final = error != null ? "" : Upstream.Response(behavior switch
-        {
-            "103-503" => "503", "101" => "101", _ => "200"
-        }, "A");
+        string final = error != null ? "" : Upstream.Response(behavior == "103-503" ? "503" : "200", "A");
         Assert.Equal(interim.Length + final.Length, bridge.GetConnectionsSnapshot().TotalBytesReceived);
         Assert.Equal(interim + final, received);
     }
@@ -230,6 +227,28 @@ public sealed class FailoverRegressionTests : IAsyncDisposable
         Assert.Equal(0, backup.Requests);
         Assert.False(bridge.Health.Get("B").Observed);
         Assert.Equal(0, bridge.Status.EstablishedTunnels);
+    }
+
+    [Theory]
+    [InlineData("101", "")]
+    [InlineData("101-data", "")]
+    [InlineData("101-200", "")]
+    [InlineData("100-101", Continue)]
+    [InlineData("103-101", Hints)]
+    [InlineData("100-103-101", Continue + Hints)]
+    public async Task PostRejectsUnnegotiated101WithoutReplay(string behavior, string interim)
+    {
+        await StartAsync(behavior);
+        string received = await ExchangeAsync(Post);
+        AssertSinglePost();
+        Assert.Equal(new ProfileHealth(HealthState.Degraded, 1, ErrorCode.YL3012), bridge.Health.Get("A"));
+        var snapshot = bridge.GetConnectionsSnapshot();
+        Assert.Equal(ErrorCode.YL3012, Assert.Single(snapshot.Recent).ErrorCode);
+        Assert.Equal(interim.Length, snapshot.TotalBytesReceived);
+        Assert.Equal(interim.Length == 0
+            ? "HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+            : interim, received);
+        Assert.Equal((0, 0, 0, 0), bridge.Capacity.Usage);
     }
 
     [Theory]
@@ -360,9 +379,8 @@ public sealed class FailoverRegressionTests : IAsyncDisposable
             Certificate?.Dispose();
         }
 
-        public static string Response(string status, string id) => status == "101"
-            ? $"HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: fixture\r\n\r\n{id}"
-            : $"HTTP/1.1 {status} Mock\r\nX-Upstream: {id}\r\nContent-Length: 1\r\n\r\n{id}";
+        public static string Response(string status, string id) =>
+            $"HTTP/1.1 {status} Mock\r\nX-Upstream: {id}\r\nContent-Length: 1\r\n\r\n{id}";
 
         private async Task ServeAsync(string behavior, CancellationToken ct)
         {
@@ -417,6 +435,12 @@ public sealed class FailoverRegressionTests : IAsyncDisposable
                         "split" => Response("200", id)["HTTP/1.".Length..],
                         "100-200" => Continue + Response("200", id),
                         "103-200" => Hints + Response("200", id),
+                        "101" => Switching,
+                        "101-data" => Switching + "unexpected upgrade bytes",
+                        "101-200" => Switching + Response("200", id),
+                        "100-101" => Continue + Switching,
+                        "103-101" => Hints + Switching,
+                        "100-103-101" => Continue + Hints + Switching,
                         "100-407" => Continue + Response("407", id),
                         "103-503" => Hints + Response("503", id),
                         "100-eof" => Continue,
@@ -431,6 +455,8 @@ public sealed class FailoverRegressionTests : IAsyncDisposable
                         _ => Response(behavior, id)
                     };
                     await stream.WriteAsync(Encoding.ASCII.GetBytes(reply), ct);
+                    // Rejection must not depend on the upstream closing the upgraded connection.
+                    if (behavior == "101-data") await Task.Delay(Timeout.Infinite, ct);
                     if (tunnel && behavior == "200")
                     {
                         var ping = new byte[4];
