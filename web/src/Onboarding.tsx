@@ -109,7 +109,7 @@ export function Onboarding({
             <p>
               {ui.personaMode === 'Guardian'
                 ? t(
-                    '我是月玲。我只给从这里启动的工具设置代理，不改系统代理，也不会关闭你的应用。',
+                    '我只给从这里启动的工具设代理，不改系统代理，也不关应用。',
                     'I’m YueLing. I set the proxy only for tools launched here. Your system proxy and open apps stay untouched.',
                   )
                 : t(

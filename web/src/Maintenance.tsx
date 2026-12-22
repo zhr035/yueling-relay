@@ -503,8 +503,8 @@ export function UpdateCard({
       </fieldset>
       <small>
         {t(
-          '下载前从 GitHub 核验官方清单与源码可验证构建证明（SLSA），确认目标包和清单来自指定仓库、标签与发布工作流。镜像仅传输软件包。',
-          'Before downloading, Relay checks the GitHub manifest and SLSA build provenance for both files against the repository, tag and release workflow. Mirrors only serve packages.',
+          '线路可选代理桥优先、GitHub 直连或国内镜像。下载前核验 GitHub 官方清单与 SLSA 构建来源证明，确认目标包和清单来自指定仓库、标签与发布工作流。镜像仅传输软件包。',
+          'Choose proxy first, GitHub direct or a regional mirror. Before downloading, Relay checks the GitHub manifest and SLSA build provenance for both files against the repository, tag and release workflow. Mirrors only serve packages.',
         )}
       </small>
       <small>

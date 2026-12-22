@@ -17,7 +17,7 @@ import {
 import type { PanelProps } from './Rules'
 type T = PanelProps['t']
 export const labels = (t: T) => [
-  t('首页 · 快速启动', 'Home · Quick launch'),
+  t('首页 · 一键启动', 'Home · One-click launch'),
   t('代理与 IP 检测', 'Proxies & IP checks'),
   t('连接监控', 'Connections'),
   t('应用独立通道', 'App channels'),
@@ -25,7 +25,7 @@ export const labels = (t: T) => [
   t('设置与更新', 'Settings & updates'),
   t('分流规则', 'Routing rules'),
   t('网络医生', 'Network doctor'),
-  t('结界防封锁', 'Cage Guard'),
+  t('结界守卫', 'Cage Guard'),
   t('额度与订阅', 'Quota & subscriptions'),
 ]
 const icons = [

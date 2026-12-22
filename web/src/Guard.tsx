@@ -72,10 +72,10 @@ export function Guard(props: PanelProps & Controls & Live) {
   const guardian = config.settings.uiPreferences.personaMode === 'Guardian'
   const checks = {
     enabled: t('启用结界（定期检查出口）', 'Enable periodic exit checks'),
-    failClosedOnLaunch: t('启动前先查出口 IP（不通过就不启动）', 'Check IP before launch (stop if it fails)'),
+    failClosedOnLaunch: t('启动前核验出口，失败则停止启动', 'Check IP before launch (stop if it fails)'),
     pinExitIp: t('锁定出口 IP（只用指定地址）', 'Lock to one exit IP'),
     tripOnIpDrift: t('出口 IP 变化时断开连接', 'Disconnect when the exit IP changes'),
-    rejectDirectLeak: t('禁止裸连回退（代理断了也不偷偷直连）', 'Block direct fallback if the proxy fails'),
+    rejectDirectLeak: t('代理失败时禁止回退到直连', 'Block direct fallback if the proxy fails'),
   }
   const patch = (p: Partial<Policy>) => set({ ...policy, ...p })
   const verify = (pin: boolean) =>
@@ -91,7 +91,7 @@ export function Guard(props: PanelProps & Controls & Live) {
   return (
     <>
       <div className="row">
-        <h1>{t('结界防封锁', 'Cage Guard')}</h1>
+        <h1>{t('结界守卫', 'Cage Guard')}</h1>
         <button className="danger" type="button" onClick={panic}>
           <ShieldAlert />
           {t('全部通道紧急熔断', 'Trip all channels')}
@@ -217,7 +217,7 @@ export function Guard(props: PanelProps & Controls & Live) {
             />
           </label>
           <label>
-            {t('巡检间隔 · 秒', 'Interval · seconds')}
+            {t('巡检间隔 · 秒（默认 120）', 'Interval · seconds (default 120)')}
             <input
               type="number"
               min="10"

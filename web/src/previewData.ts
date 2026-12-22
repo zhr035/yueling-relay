@@ -16,8 +16,8 @@ export const version: VersionInfo = {
   changelog: [
     {
       version: '2.2.0',
-      highlightsZh: ['快速启动与剩余额度', '出口 IP 检测与应用内更新'],
-      highlightsEn: ['Quick launch and remaining quota', 'Exit IP checks and in-app updates'],
+      highlightsZh: ['一键启动与剩余额度', '出口 IP 检测与应用内更新'],
+      highlightsEn: ['One-click launch and remaining quota', 'Exit IP checks and in-app updates'],
     },
     {
       version: '2.1.0',
@@ -48,14 +48,14 @@ export const sampleChannels = [
   { profileId: null, scenario: 'external' },
   { profileId: null, scenario: 'shared' },
 ] as const
-export const custom = 'C:\\Apps\\Demo\\Portable.exe'
+export const custom = '%ProgramFiles%\\Demo\\Portable.exe'
 export function installations(withCustom: boolean): Installation[] {
   const apps: Vendor[] = withCustom ? [...vendors, 'Custom'] : vendors
   return apps.map((vendor, i) => {
     const executable =
       vendor === 'Custom'
         ? custom
-        : 'C:\\Apps\\' + vendor + '\\' + vendor + (vendor === 'Gemini' ? '.cmd' : '.exe')
+        : '%ProgramFiles%\\' + vendor + '\\' + vendor + (vendor === 'Gemini' ? '.cmd' : '.exe')
     const appUserModelId = i === 0 ? 'Demo.Codex!App' : undefined
     return {
       vendor,

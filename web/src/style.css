@@ -878,7 +878,21 @@ dialog p { font-size:14px; line-height:1.8; }
 /* Quick launch and navigation */
 main, fieldset, .home > *, .home .stack, .launchGrid > *, .purityGrid > *, .serviceGrid > * { min-width: 0; }
 aside nav { flex: 1 1 auto; overflow: auto; }
-aside nav button { width: 100%; margin-bottom: 4px; text-align: left; padding-inline: 10px; gap: 9px; }
+aside nav button { width: 100%; margin-bottom: 4px; text-align: left; padding-inline: 8px; gap: 7px; font-size: 14px; white-space: nowrap; }
+html[lang='en-US'] .shell { grid-template-columns: 236px minmax(0,1fr); }
+@media (max-width:1050px) {
+  aside nav button { font-size:13px; padding-inline:5px; gap:5px; }
+  aside .current:after { display:none; }
+  html[lang='en-US'] .shell { grid-template-columns: 220px minmax(0,1fr); }
+}
+@media (max-width:740px) {
+  html[lang='en-US'] .shell { grid-template-columns:1fr; }
+}
+.planGrid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,440px),1fr)); gap:14px; }
+.planGrid .card { min-width:0; overflow-wrap:anywhere; }
+.planGrid .actions:last-child { margin-top:auto; }
+.planGrid button { padding:6px 9px; font-size:13px; }
+.usageDetails[open] { display:grid; gap:14px; }
 aside .more { color: var(--dim); border-radius: 0; border-top: 1px solid var(--line); margin-top: 8px; font-size: 13px; }
 .more svg { margin-left: auto; transition: transform .2s; }
 .more[aria-expanded=true] svg { transform: rotate(180deg); }
@@ -891,8 +905,8 @@ aside .foot { display:flex; font-size:13px; padding:6px; justify-content:center;
 .updateHint { display:flex; align-items:center; border-radius:12px; background: var(--tint); }
 .updateHint button { padding:6px; border-color:transparent; color:var(--bright); font-size:13px; }
 aside .newVersion { color:var(--bright); background:var(--tint); }
-.content.home { gap:12px; padding-block:16px; }
-.home .hero { min-height:clamp(104px,15vh,165px); }
+.content.home { gap:10px; padding-block:12px; }
+.home .hero { min-height:clamp(104px,13vh,165px); }
 .home .heroText { width:68%; padding:14px 24px; }
 .home .hero h1 { margin:0 0 4px; font-size:clamp(23px,2.25vw,32px); }
 .home .luna { right:0; width:33%; }

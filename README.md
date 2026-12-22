@@ -1,12 +1,12 @@
 <p align="center"><img src="web/public/yueling-mascot.png" width="136" alt="月玲"></p>
 <h1 align="center">月玲灵枢 · YueLing Relay</h1>
 
-<p align="center"><strong>给 Codex、Claude、Gemini、Antigravity、Cursor 单独挂代理的 Windows 小工具。</strong><br>
-不改系统代理，一键测 IP 纯净度和 Claude 可用性，一眼看清 Codex 剩余额度。开启「结界防封锁」后，发现出口违规会自动拦截受保护的连接。</p>
+<p align="center"><strong>在 Windows 上给不同 AI 工具选择代理，查看出口、通道流量和本机额度快照。</strong><br>
+月玲灵枢只给从这里启动的工具传入代理设置。你需要自备节点，日常使用不改系统代理。</p>
 
 <p align="center">
-  <a href="https://github.com/zhr035/yueling-relay/releases/latest"><img height="38" alt="下载 Windows 安装包 (.exe) · 推荐" src="https://img.shields.io/badge/下载_Windows_安装包_(.exe)_·_推荐-6940B5?style=for-the-badge"></a>
-  <a href="https://github.com/zhr035/yueling-relay/releases/latest"><img height="38" alt="下载绿色便携版 (.zip)" src="https://img.shields.io/badge/下载绿色便携版_(.zip)-413961?style=for-the-badge"></a>
+  <a href="https://github.com/zhr035/yueling-relay/releases/latest"><img height="38" alt="下载 Windows 安装包 (.exe) · 推荐" src="https://img.shields.io/badge/Windows_安装包_Setup.exe_·_推荐-6940B5?style=for-the-badge"></a>
+  <a href="https://github.com/zhr035/yueling-relay/releases/latest"><img height="38" alt="下载绿色便携版 (.zip)" src="https://img.shields.io/badge/免安装_portable.zip-413961?style=for-the-badge"></a>
 </p>
 
 <p align="center">
@@ -15,90 +15,102 @@
   <img alt="Windows x64" src="https://img.shields.io/badge/Windows-x64-65559C">
   <a href="SECURITY.md"><img alt="Security" src="https://img.shields.io/badge/Security-Policy-21796B"></a>
 </p>
-<p align="center"><a href="#start">3 分钟图文上手</a> · <a href="#features">核心亮点</a> · <a href="#faq">常见问题</a> · <a href="docs/USER-GUIDE.md">完整指南</a> · <a href="#english">English</a></p>
+<p align="center"><a href="#start">三步上手</a> · <a href="#features">实机验收与限制</a> · <a href="#faq">常见问题</a> · <a href="docs/USER-GUIDE.md">完整指南</a> · <a href="#english">English</a></p>
 
-![月夜首页，选出口、启动 AI、看保护范围和剩余额度](docs/media/home-quickstart.png)
+**[下载 Windows 安装包 Setup.exe](https://github.com/zhr035/yueling-relay/releases/latest)　｜　[下载便携包 portable.zip](https://github.com/zhr035/yueling-relay/releases/latest)**
 
-> 截图与动图均来自 v2.2.0 真实界面，使用内置脱敏模拟数据。节点、检测结果、账单和更新版本仅供演示。
+两个入口都打开最新发行页。在 **Assets** 按文件名末尾选择对应包，实际版本以发行页为准。适用 Windows 10 2004 及以上或 Windows 11 x64，需要 WebView2 Runtime。
 
-<a id="features"></a>
-## 为什么用它？
+> **以下六张截图和演示 GIF 均为 v2.2.0 前端模拟数据预览，非实机联网截图。** IP、检测结果、额度、通道状态和示例更新版本都来自内置演示，不能作为客户端兼容或发行证明。
 
-| 你可能遇到的麻烦 | 月玲能帮你做什么 |
-| --- | --- |
-| 🚫 只想让 AI 走代理，怕影响微信、游戏和浏览器？ | 从这里启动 AI，单独给它选出口。其他已打开的软件保留原来的网络设置。 |
-| 🛡️ 怕节点被滥用，Claude 或 OpenAI 触发风控？ | 先看 IP 评分和五家服务的实测结果。开启结界后，切网会暂停放行新连接，发现违反策略的 IP 漂移或地区变化会断开受管连接。任何评分都不能保证账号安全。 |
-| 🔋 每次都要猜进度条是已用还是剩余？ | 条越长，剩得越多。比如「剩余 63% · 已用 37% · 约 1 小时 59 分后重置」。还能把不同币种的订阅折算成每月预算。 |
-| 🚀 不想反复解压，下载又慢？ | 双击安装后，在软件里点更新。可优先走代理桥、直连 GitHub 或用国内镜像。应用内下载会对照官方 SHA-256，运行安装包前再核一次。 |
+![模拟预览 · 首页一键启动、通道证据和剩余额度](docs/media/home-quickstart.png)
 
 <a id="start"></a>
-## 3 分钟图文上手
+## 三步上手
 
-### 第 1 步　双击安装，以后在软件里更新
+| ① 安装与配置 | ② 选择出口 | ③ 启动并核对 |
+| --- | --- | --- |
+| 运行已核验的 **Setup.exe**，或完整解压 ZIP 后打开 **YueLingRelay.Desktop.exe**。按向导选择工具。 | 先打开自己的代理软件。在「代理与 IP 检测」添加节点，或扫描本机 Clash / v2rayN 后核对端口和协议。 | 回「首页 · 一键启动」，选「走代理启动（推荐）」。发起新请求，到「进阶工具 → 连接监控」查看新隧道。 |
 
-打开[最新发行页](https://github.com/zhr035/yueling-relay/releases/latest)，在 **Assets** 找文件名以 **`-Setup.exe`** 结尾的安装包。以 v2.2.0 为例，双击 `YueLingRelay-v2.2.0-win-x64-Setup.exe`，按向导安装，无需管理员权限。
+![模拟预览 · 从首页到出口检测、额度、结界、更新与月白向导](docs/media/demo-walkthrough.gif)
 
-适用 Windows 10 2004 及以上或 Windows 11 的 x64 电脑，需要 WebView2 Runtime。想免安装就选 `-portable.zip`，完整解压后打开 `YueLingRelay.Desktop.exe`。
+<a id="features"></a>
+## 实机验收与限制
 
-以后打开 **进阶工具 → 设置与更新 → 检查新版本**。发现新版后点「一键下载安装包 (.exe)」。看到「SHA-256 指纹校验通过」后，保存工作再点「立即安装并重启升级」。可选的启动检查只查版本，下载和安装都由你决定。
+**目前没有完成任何一款完整客户端的 Windows 联网过桥验收。** 本机仅做过离线模拟、只读安装发现和下表注明的组件验证。没有在真实用户桌面会话中启动 GUI 验收。安装发现不能证明网络流量走桥，仍需在目标 Windows 实机逐项补测。
 
-![三种线路可选，图中使用代理桥优先，预览中的新版已通过校验](docs/media/auto-update.png)
+| 客户端 | 本机已有证据 | 完整客户端联网过桥启动及实际过桥流量 |
+| --- | --- | --- |
+| Gemini CLI | [0.72.0 代理组件 + Node 24.19.0 离线记录](docs/P2-6.md)通过回环 CONNECT、临时随机认证、隧道内 GET 与进程退出撤销 | **未测试**，未运行完整 CLI，厂商 API 也未测试 |
+| Codex Desktop | 无完整客户端验收记录 | **未测试** |
+| Claude Desktop | 无完整客户端验收记录 | **未测试** |
+| Cursor | 无完整客户端验收记录 | **未测试** |
+| Antigravity Desktop | 无完整客户端验收记录 | **未测试** |
+| Codex CLI | 无完整客户端验收记录 | **未测试** |
+| Claude Code | 无完整客户端验收记录 | **未测试** |
+| Antigravity CLI (agy) | 无完整客户端验收记录 | **未测试** |
 
-### 第 2 步　选好代理，看看 Claude 能不能连上
+- **客户端可能直连。** Electron / Chromium 应用可能忽略代理环境变量或复用已有单实例进程。结界仅能控制实际过桥的流量，两次巡检间出口仍可能变化。
+- **同机回环边界。** 仅上述已测 Gemini CLI 运行时的独立通道可自选短寿命随机认证。共享桥、桌面客户端与普通 CLI 监听无本地认证，能连接该端口的同机进程也可能使用它。
+- **协议范围。** CONNECT 只转发字节，不解密 HTTPS。明文 HTTP 仅转发使用绝对 URI 的标准 HTTP/1.x 请求（当前解析器仅接受 HTTP/1.1），有正文时须提供固定长度。不覆盖 HTTP/2 或任意协议升级。请求开始写出后绝不自动重放，以免重复产生副作用。
+- **出口与目标可能不同。** 上游分流或 CDN 可能让查询服务和目标厂商看到不同 IP。单凭差异无法判定 DNS 泄露。第三方风险估计有误差，不能代表厂商风控裁决。
+- **本工具尊重各服务商的服务条款及地区、账户政策。** 不提供规避限制的功能，也不承诺账号安全或解锁。请按服务商规则使用。
 
-先打开你自己的代理软件。月玲帮你选线路，不提供节点。只有直连时，点首页 **一键扫描本机 Clash / v2rayN**，确认端口和协议后导入。也可以到 **代理与 IP 检测 → 新增节点** 手动填写。
+## 看懂检测和状态
 
-选中要测的出口，点 **检测 IP 纯净度与 AI 可用性**。先看住宅家宽还是机房，再看 Cloudflare 看到的出口是否一致，最后找到你要用的 AI。下图中 Claude 可达，Gemini 返回 429，表示请求受限，可以稍后再试。
+### 出口查询与 AI 网络可达性
 
-![Tokyo Edge 纯净度 92 分、出口一致，五家服务分开显示](docs/media/ip-purity-ai.png)
+选中出口，点「检测 IP 与 AI 网络可达性」。先核对来源、时间、ASN、运营商和网络类型，再看 Cloudflare 对照。下图中 Codex 返回 401，说明鉴权入口可达，Gemini 的 429 表示限流。匿名探测只看连接、TLS 和 HTTP 状态，不读登录凭据，不消耗模型额度。
 
-### 第 3 步　回首页启动 AI，看剩余额度和保护状态
+![模拟预览 · IP 来源、风险估计和五家服务网络结果](docs/media/ip-purity-ai.png)
 
-选好首页节点，保持 **走代理启动（推荐）**，点 Codex 或其他工具。卡片下方显示它用的节点。发起一次新请求，在「进阶工具 → 连接监控」确认它经过了月玲。
+### 额度与订阅
 
-**还够用多久？** 打开「额度与订阅」。下图中 Codex 的 5 小时额度还剩 63%，7 天额度还剩 82%。往下看订阅台账和下月预算，金额来自你的记录。
+**满格代表满额。** 例如 5 小时窗口剩余 63%，已用 37%。先看快照采集时间和重置倒计时。订阅周期剩余 6 天、周期共 30 天时只填 20%。月预算按本机该工具近 30 天用量估算，无法可靠计算时显示未知。
 
-![剩余额度、增量统计、月度预算与多币种订阅台账](docs/media/quota-remaining.png)
+![模拟预览 · 剩余额度、月支出预测、周期和预算](docs/media/quota-remaining.png)
 
-**哪个工具受保护？** 打开「结界防封锁」，按需启用并保存策略。看每个工具那一行。未验证时先核验出口，已熔断时先查巡检记录，解决原因后再复检解锁。
+### 结界守卫
 
-![已验证、未验证、已熔断、不受保护，以及 IP 漂移设置和巡检记录](docs/media/cage-guard.png)
+新配置默认关闭守卫，启用后默认每 120 秒巡检。未验证时先看原因。共享桥无法归属应用，独立通道可能仍在等待流量。出口信息源暂不可用时暂停新连接，既有隧道的安全性无法保证。已熔断时先排查，再复检解锁。
 
-## 30 秒动图一览
-
-![从首页到检测、额度、结界、更新和浅色向导的模拟演示](docs/media/demo-walkthrough.gif)
-
-偏爱浅色？首次打开时，在四步向导的「外观」选 **月白**。不确定的选项可以稍后再配。
-
-![月白紫主题的首次使用向导，内置模拟数据](docs/media/onboarding-light.png)
+![模拟预览 · 结界状态图例、各通道原因和巡检策略](docs/media/cage-guard.png)
 
 <a id="faq"></a>
 ## 常见问题
 
-**1. 会改我的系统代理或电脑环境变量吗？**
+**怎么安装或覆盖升级？**
 
-日常启动、切换和检测都不会。月玲只给新启动的工具传代理设置。唯一例外是你主动进入「环境守护」修复历史代理变量，逐项勾选并二次确认后才会备份并清理选中的用户变量。正常使用无需修复。
+安装版按当前用户安装。手动升级先导出无凭据备份，从托盘彻底退出旧版，再运行核验过的安装包原地覆盖。同一 Windows 用户的配置和 DPAPI 加密凭据保留在 `%LOCALAPPDATA%\YueLingRelay\`。导入备份后需重填凭据。便携包请完整解压到新目录。**切勿同时运行安装版和便携版。**
 
-**2. 从便携版换到安装版，配置会丢吗？**
+**更新通过 SLSA 验证，为什么 Windows 还会提示风险？**
 
-同一 Windows 用户共用 `%LOCALAPPDATA%\YueLingRelay\`。先导出无凭据备份，从托盘彻底退出旧版，再安装。卸载安装版也保留用户数据。如果导入无凭据备份，请重新填写代理密码和可选的检测 Key。
+「进阶工具 → 设置与更新」可选代理桥优先、GitHub 直连或镜像。镜像只传软件包。应用从 GitHub 取得清单和证明，离线验证 SLSA 构建来源，并核对包的 SHA-256。缺失或篡改会以 `YL4104` 阻止更新。Windows Authenticode 用来验证程序发布者，SLSA 不能替代它。当前安装包未签名，SmartScreen 仍可能警告。核验失败请停止安装。确认来源并保存工作后，再点「立即安装并重启升级」。
 
-**3. 国内检查或下载更新慢怎么办？走镜像安全吗？**
+![模拟预览 · 三种更新线路、SHA-256、SLSA 与安装选项](docs/media/auto-update.png)
 
-先试「经月玲代理桥优先」。如果能查到新版但下载慢，可选「国内镜像加速」。镜像只传软件包，版本、指纹和 SLSA 构建来源证明仍取自 GitHub。应用会在下载前核验所选包和清单的证明。SLSA 不能替代 Windows Authenticode 代码签名，未签名程序仍可能触发 SmartScreen。若连检查都失败，先排查 GitHub 连接。指纹不符就停下，换线路重试。首次手动下载可用下方脚本核验。
+**会改系统代理或用户环境变量吗？**
 
-**4. IP 检测收费吗？需要注册吗？**
+日常启动、切换、扫描与诊断只在需要时给子进程传入代理环境。只有主动进入「环境守护」，逐项勾选并二次确认后，才会先加密备份，再清理选定的历史用户代理变量。
 
-默认免费、免注册、免 Key，第三方服务可能限流。想看更细的 VPN、Tor 等标记，可选填自己的 `ipapi.is` 免费 Key，由 Windows 当前用户的 DPAPI 加密保存在本机。检测服务能看到所测出口 IP。匿名探测不消耗 AI Token，也不能验证账号权限。
+**用量和隐私怎么处理？**
 
-**5. 结界能保护哪些流量？**
+本机扫描提取工具会话中的用量指标或活动元数据，跳过正文，不上传会话，不查询厂商账单。IP 查询服务会看到对应出口，防裸连对照还会暴露直连 IP。可选 ipapi.is Key 由当前用户 DPAPI 加密保存。
 
-只覆盖从这里启动、通过核验且实际经过本地代理桥的连接。后台旧窗口可能沿用原线路。先保存工作、正常退出旧实例，再从这里启动。绕开代理的流量和巡检间隙的变化无法保证拦截。请遵守服务商的地区和使用规则。
+**出现「已观察到通道流量」就能确认是这个进程吗？**
+
+不能。它表示出口核验有效，且本次启动后专属通道在当前路由代次建立了新隧道。进程身份始终未证实，也无法推断所有请求都过桥。发现外部窗口时，先保存工作并正常退出旧实例，再从月玲启动。
+
+**如何重开浅色向导？**
+
+在「进阶工具 → 设置与更新」重开四步向导，第一步选「月白」。
+
+![模拟预览 · 月白紫四步向导的第一步](docs/media/onboarding-light.png)
 
 <details>
 <summary>🔐 进阶校验：手动验证安装包 SHA-256 与 GitHub SLSA 构建来源证明</summary>
 
-从同一 v2.2.0 发行页下载安装包、便携包和 `SHA256SUMS.txt`。在三份文件所在目录打开 PowerShell，先配置好 [GitHub CLI](https://cli.github.com/)。以下脚本同时检查两行摘要和三份文件的来源。任何一步失败都请停止运行或解压，参阅[安全策略](SECURITY.md)。
+以下以 v2.2.0 为例。请将标签换成实际发布版本，从同一发行页下载安装包、便携包和 `SHA256SUMS.txt`。在三份文件所在目录打开 PowerShell，先配置好 [GitHub CLI](https://cli.github.com/)。以下脚本同时检查两行摘要和三份文件的来源。任何一步失败都请停止运行或解压，参阅[安全策略](SECURITY.md)。
 
 ```powershell
 $ErrorActionPreference = 'Stop'
@@ -140,7 +152,8 @@ foreach ($asset in @($setup, $zip, 'SHA256SUMS.txt')) {
 准备 .NET 10 SDK、Node.js 24、pnpm 11、WebView2 Runtime 和支持 x64compatible 的 Inno Setup 6。在仓库根目录用 Windows PowerShell 5.1 执行。
 
 ```powershell
-.\eng\test.ps1 -Configuration Debug
+.\eng\build.ps1
+.\eng\test.ps1
 .\eng\publish.ps1 -RequireInstaller
 ```
 
@@ -152,13 +165,17 @@ foreach ($asset in @($setup, $zip, 'SHA256SUMS.txt')) {
 <details>
 <summary>🌍 English Overview & Quickstart</summary>
 
-YueLing Relay starts Codex, Claude, Gemini, Antigravity and Cursor with per-app proxy settings on Windows x64. Bring your own proxy. Normal use leaves system proxies and persistent environment variables unchanged. Optional repair requires explicit selection, confirmation and a recovery snapshot.
+YueLing Relay supplies per-app proxy settings on Windows x64. Bring your own proxy. All screenshots and the GIF show simulated data, including the update and verification results.
 
-1. [Download](https://github.com/zhr035/yueling-relay/releases/latest) the per-user Setup EXE or extract the full portable ZIP. Both require WebView2. [Verify the release](SECURITY.md) before running.
-2. Add a proxy under **Proxies & IP checks**. Check the exit and five services. The score estimates risk. Anonymous probes only show network reachability.
-3. Start your client with **Use proxy**. Confirm fresh traffic in Connections. Check Codex quota and enable Cage Guard as needed. Only verified traffic from Relay-launched clients using the managed bridge is covered. Exit old instances first. Bypasses and changes between checks can escape detection.
+1. [Download](https://github.com/zhr035/yueling-relay/releases/latest) and [verify](SECURITY.md) Setup.exe or portable.zip. Use Windows 10 2004+ or 11 with WebView2. Run Setup or extract the entire ZIP and open `YueLingRelay.Desktop.exe`. Exit the old edition before upgrading. Both share settings and DPAPI credentials. Never run them together.
+2. Add a profile in **Proxies & IP checks**. Check the source and time. Routing or CDNs can lead to different exit IPs without proving a DNS leak. Anonymous probes check connectivity, TLS and HTTP only. They read no login credentials and consume no model quota. Respect providers’ terms and regional and account policies. No account access or protection is promised.
+3. Choose **Home · One-click launch**, start the client and check new tunnels in **Connections**. **Channel traffic observed** requires a verified exit and new isolated traffic on the current route after launch. Process identity stays unconfirmed. Exit old instances first. Electron and Chromium clients may ignore proxy variables. Cage Guard checks every 120 seconds by default. An unavailable source pauses new connections while existing tunnels may remain open.
 
-Updates require confirmation. Mirrors serve binaries only. Relay verifies GitHub checksums and SLSA provenance before download. Unsigned installers may still trigger SmartScreen. See the [English walkthrough](docs/USER-GUIDE.md#walkthrough) and [rollback steps](CHANGELOG.md#upgrade).
+[Windows acceptance matrix](#features) — Full live tests remain outstanding for all eight clients. Only the offline Gemini CLI 0.72.0 proxy component on Node 24.19.0 passed loopback CONNECT, temporary authentication and revocation on exit. Other local processes may use unauthenticated desktop and shared listeners. Plain HTTP supports standard absolute-URI HTTP/1.x requests (currently HTTP/1.1) with fixed-length bodies. HTTP/2 and arbitrary upgrades are outside scope. Requests are never replayed after writing begins.
+
+Normal use leaves system proxies and persistent variables unchanged. Explicit repair needs selection, confirmation and an encrypted snapshot. Local usage scans skip message bodies. Bars show remaining quota, cycle time or estimated budget. Check capture time and reset separately. Unknown means insufficient evidence.
+
+Updates require confirmation. Only binaries can use a mirror. Relay verifies GitHub SLSA provenance and SHA-256. Provenance cannot replace Windows Authenticode. SmartScreen may warn about unsigned installers. See the [English walkthrough](docs/USER-GUIDE.md#walkthrough) and [rollback steps](CHANGELOG.md#upgrade).
 
 </details>
 

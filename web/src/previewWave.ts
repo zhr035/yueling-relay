@@ -150,7 +150,7 @@ export function previewUpdates() {
       if (state.stage !== 'ReadyToInstall' || !state.provenanceVerified) throw Error('YL4104')
       const launched = state.assetName!.endsWith('.exe')
       if (launched) state = idle
-      return { launched, path: 'C:\\Demo\\Updates' + (launched ? '\\' + prefix + 'Setup.exe' : '') }
+      return { launched, path: '%LOCALAPPDATA%\\YueLingRelay\\updates' + (launched ? '\\' + prefix + 'Setup.exe' : '') }
     },
   }
 }

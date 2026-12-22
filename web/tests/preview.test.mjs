@@ -279,8 +279,8 @@ test('four main destinations, six collapsed tools and bilingual quick launch', (
     assert.match(
       nav,
       t(
-        /首页 · 快速启动.*代理与 IP 检测.*额度与订阅.*结界防封锁/,
-        /Home · Quick launch.*Proxies &amp; IP checks.*Quota &amp; subscriptions.*Cage Guard/,
+        /首页 · 一键启动.*代理与 IP 检测.*额度与订阅.*结界守卫/,
+        /Home · One-click launch.*Proxies &amp; IP checks.*Quota &amp; subscriptions.*Cage Guard/,
       ),
     )
     assert.match(home, t(/走代理启动（推荐）/, /Use proxy \(recommended\)/))
@@ -314,7 +314,10 @@ test('purity targets, nullable intelligence and service reachability', () => {
   assert.equal(call('settings.get').settings.activeProfileId, 'tokyo')
   for (const t of [zh, en]) {
     const html = render(Purity, { t, channels, config: call('settings.get'), reports: [report] })
-    assert.match(html, t(/极纯净/, /Clean/))
+    assert.match(html, t(/服务条款及地区、账户政策/, /terms of service and regional and account policies/))
+    assert.match(html, t(/不读登录凭据、不消耗模型额度/, /no login credentials, use no model quota/))
+    assert.match(html, t(/数据来源.*IPPure/, /Source.*IPPure/))
+    assert.match(html, t(/低风险/, /Low risk/))
     assert.match(html, t(/401 = 已通达鉴权入口/, /401 = sign-in endpoint reached/))
     assert.match(html, t(/限流 429/, /Rate limited 429/))
     assert.match(html, t(/出口一致/, /Exits match/))
@@ -371,13 +374,42 @@ test('meters show remaining fill, used labels, human reset time and threshold bo
     [59.9, 40.1, 'full'],
     [60, 40, 'low'],
     [84.9, 15.1, 'low'],
-    [85, 15, 'urgent'],
+    [85, 15, 'low'],
+    [85.1, 14.9, 'urgent'],
     [105, 0, 'urgent'],
   ]) {
     const html = render(Meter, { t: zh, rate: { usedPercent: used, windowMinutes: 300, resetsAt: null } })
     assert.ok(html.includes('value="' + remaining + '"'))
     assert.ok(html.includes('class="' + level + '"'))
     assert.match(html, /重置时间未知/)
+  }
+})
+
+test('quota and ledger use the capture timestamp and remaining fills in both languages', () => {
+  for (const t of [zh, en]) {
+    const data = createPreview(initial)('usage.scan')
+    const page = () => render(UsagePage, { data, t, config: initial })
+    const plan = data.subscriptions[0]
+    const cycleLeft = Math.round((100 - plan.progressPercent) * 10) / 10
+    assert.ok(page().includes('value="' + cycleLeft + '" class="low"'))
+    plan.progressPercent = 80
+    plan.plan.monthlyTokenBudget = 5000000
+    data.codex.thirtyDays.total = 4500000
+    data.rateLimits.timestamp = '2026-01-01T12:34:56Z'
+    for (const html of [page(), render(Summary, { data, t })]) {
+      assert.match(html, t(/快照采集时间/, /Snapshot captured/))
+      assert.ok(html.includes(new Date(data.rateLimits.timestamp).toLocaleString()))
+      assert.match(html, t(/已用 37%/, /37% used/))
+    }
+    assert.match(page(), t(/订阅周期 · 剩余 20%.*value="20" class="low"/, /Billing cycle · 20% remaining.*value="20" class="low"/))
+    assert.match(page(), t(/月预算.*剩余 10%.*value="10" class="urgent"/, /Monthly budget.*10% remaining.*value="10" class="urgent"/))
+    data.codex.thirtyDays.total = 6000000
+    assert.match(page(), t(/月预算[^<]*剩余 0% · 已用 120%/, /Monthly budget[^<]*0% remaining · 120% used/))
+    data.codex.thirtyDays.total = 4500000
+    data.codexStatus.availability = 'Unavailable'
+    assert.doesNotMatch(page(), /63%|value="10" class="urgent"/)
+    assert.match(page(), t(/月预算[^<]*未知/, /Monthly budget[^<]*Unknown/))
+    assert.doesNotMatch(render(Summary, { data, t }), /<progress/)
   }
 })
 

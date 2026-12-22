@@ -59,7 +59,7 @@ import { Channels, ProtectionBadge, Totals, capacityError, globalLevel, reason }
 import type { Channel, Scope } from './rpc'
 import { Onboarding } from './Onboarding'
 import { Navigation, labels, launchModes } from './Navigation'
-import { Purity, Grade } from './Purity'
+import { Purity, Grade, networkLabel } from './Purity'
 import type { IpPurityReport, UpdateCheckResult } from './rpc'
 import { Maintenance, UpdateCard, updateError, useDownload } from './Maintenance'
 import './style.css'
@@ -245,7 +245,7 @@ export function Console({ startConfig = initial }: { startConfig?: typeof initia
   useEffect(() => setMode('BridgeProxy'), [activeProfileId, split, config.settings.cagePolicy.enabled])
   const errors: Record<string, string> = {
     YL3020: t(
-      '连接已被拦下，请到结界防封锁查看原因并重新验证。',
+      '连接已被拦下，请到结界守卫查看原因并重新验证。',
       'Connections paused. Open Cage Guard to review and recheck.',
     ),
     YL3021: t(
@@ -636,10 +636,17 @@ export function Console({ startConfig = initial }: { startConfig?: typeof initia
             {recent ? (
               <>
                 <span>
-                  {recent.exitIp ?? t('检测失败', 'Check failed')} · {recent.countryCode}{' '}
+                  {recent.exitIp ?? unknown} · {recent.countryCode ?? unknown}{' '}
                   {recent.region ?? recent.city}
                 </span>
                 <Grade report={recent} t={t} />
+                <small>
+                  {networkLabel(recent, t)} · {recent.asn ?? unknown} · {recent.organization ?? unknown}
+                </small>
+                <small>
+                  {recent.providerSource && recent.providerSource !== 'Unknown' ? recent.providerSource : unknown} · {new Date(recent.checkedAtUtc).toLocaleString()} ·{' '}
+                  {t('仅供参考', 'Estimate only')}
+                </small>
               </>
             ) : cage?.lastCheck && cage.state === 'Clear' ? (
               <small>

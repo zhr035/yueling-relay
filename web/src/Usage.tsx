@@ -113,8 +113,53 @@ function Budget({
 function days(t: Text, d: number) {
   return d < 0 ? t('已过期 ' + -d + ' 天', -d + ' days overdue') : t('剩余 ' + d + ' 天', d + ' days left')
 }
+function snapshot(t: Text, timestamp?: string) {
+  const time = timestamp && Number.isFinite(Date.parse(timestamp))
+    ? new Date(timestamp).toLocaleString() : t('未知', 'Unknown')
+  return t('快照采集时间', 'Snapshot captured') + ' · ' + time
+}
+
+// The RPC reports elapsed cycle time and consumed quota. All fills use the complement.
+function remainingPercent(used: number) {
+  return Math.round((100 - Math.min(100, Math.max(0, used))) * 10) / 10
+}
+function RemainingBar({ remaining, title }: { remaining: number; title: string }) {
+  return (
+    <progress
+      aria-label={title}
+      max={100}
+      value={remaining}
+      className={remaining > 40 ? 'full' : remaining >= 15 ? 'low' : 'urgent'}
+    />
+  )
+}
+function LedgerMeter({ t, label, used }: { t: Text; label: string; used: number | null }) {
+  if (used == null || !Number.isFinite(used)) return <small>{label} · {t('未知', 'Unknown')}</small>
+  const left = remainingPercent(used)
+  const title = label + t(' · 剩余 ' + left + '%', ' · ' + left + '% remaining')
+  const spent = Math.round(used * 10) / 10
+  return (
+    <div className="stack compact">
+      <small>{title} · {t('已用 ' + spent + '%', spent + '% used')}</small>
+      <RemainingBar remaining={left} title={title} />
+    </div>
+  )
+}
+function budgetUsed(data: Usage, plan: Plan) {
+  const { vendor, monthlyTokenBudget: limit } = plan
+  if (!limit || (vendor !== 'Codex' && vendor !== 'Claude')) return null
+  // Local totals cannot be allocated to individual accounts or multiple plans.
+  if (data.subscriptions.some((x) => x.plan.vendor === vendor && x.plan.id !== plan.id)) return null
+  const source = vendor === 'Codex' ? data.codexStatus : data.claudeStatus
+  if (source?.availability !== 'Available' || source.confidence !== 'ExactIncremental') return null
+  return 100 * (vendor === 'Codex' ? data.codex : data.claude).thirtyDays.total / limit
+}
+function quota(data?: Usage) {
+  return data?.codexStatus && ['Available', 'ParsePartial'].includes(data.codexStatus.availability)
+    ? data.rateLimits : null
+}
 export function Summary({ data, t, open }: { data?: Usage; t: Text; open: () => void }) {
-  const rate = data?.rateLimits
+  const rate = quota(data)
   return (
     <button className="card stack compact batteryCard" onClick={open}>
       <span className="row">
@@ -123,14 +168,14 @@ export function Summary({ data, t, open }: { data?: Usage; t: Text; open: () => 
         </strong>{' '}
         ↗
       </span>
-      {rate?.primary && <Meter rate={rate.primary} t={t} mini />}
-      {rate?.secondary && <Meter rate={rate.secondary} t={t} mini />}
+      {rate?.primary && <Meter rate={rate.primary} t={t} />}
+      {rate?.secondary && <Meter rate={rate.secondary} t={t} />}
       {!rate?.primary && !rate?.secondary && (
-        <span>{t('尚无额度快照 · 点此查看', 'No quota snapshot · View details')}</span>
+        <span>{t('额度未知 · 尚无额度快照', 'Unknown · No quota snapshot')}</span>
       )}
       {data && (
         <small>
-          {t('今日 Token', 'Tokens today')} · {value(t, data.codexStatus, data.codex.today.total)}
+          {snapshot(t, rate?.timestamp)} · {t('今日 Token', 'Tokens today')} · {value(t, data.codexStatus, data.codex.today.total)}
         </small>
       )}
     </button>
@@ -144,14 +189,16 @@ function duration(seconds: number, t: Text) {
   if (h) return t(h + ' 小时 ' + m + ' 分', h + 'h ' + m + 'm')
   return t((m ? m + ' 分 ' : '') + (seconds % 60) + ' 秒', (m ? m + 'm ' : '') + (seconds % 60) + 's')
 }
-export function Meter({ rate, t, mini = false }: { rate: Rate; t: Text; mini?: boolean }) {
+export function Meter({ rate, t }: { rate: Rate; t: Text }) {
   const [now, tick] = useState(Date.now)
   useEffect(() => {
     const timer = setInterval(() => tick(Date.now()), 1000)
     return () => clearInterval(timer)
   }, [])
-  const used = Math.max(0, Math.min(100, rate.usedPercent))
-  const remaining = Math.max(0, Math.round((100 - used) * 10) / 10)
+  if (!Number.isFinite(rate.usedPercent) || !(rate.windowMinutes > 0))
+    return <small>{t('额度未知', 'Quota unknown')}</small>
+  const remaining = remainingPercent(rate.usedPercent)
+  const used = Math.round((100 - remaining) * 10) / 10
   const mins = rate.windowMinutes
   const windowName =
     mins % 1440 === 0
@@ -171,17 +218,12 @@ export function Meter({ rate, t, mini = false }: { rate: Rate; t: Text; mini?: b
     <span className="battery stack compact">
       <span className="row">
         <strong>{title}</strong>
-        <small title={rate.resetsAt ? new Date(rate.resetsAt).toLocaleString() : undefined}>
-          {!mini && t('已用 ' + used + '% · ', used + '% used · ')}
+        <small title={rate.resetsAt && Number.isFinite(seconds) ? new Date(rate.resetsAt).toLocaleString() : undefined}>
+          {t('已用 ' + used + '% · ', used + '% used · ')}
           {reset}
         </small>
       </span>
-      <progress
-        aria-label={title}
-        max={100}
-        value={remaining}
-        className={remaining > 40 ? 'full' : remaining > 15 ? 'low' : 'urgent'}
-      />
+      <RemainingBar remaining={remaining} title={title} />
     </span>
   )
 }
@@ -252,10 +294,11 @@ export function UsagePage({
     return (
       <>
         {header}
-        <p>{t('尚无快照', 'No snapshot yet')}</p>
+        <p>{t('额度未知 · 尚无快照', 'Unknown · No snapshot yet')}</p>
       </>
     )
-  const { codex, claude, rateLimits: rate, subscriptions } = data
+  const { codex, claude, subscriptions } = data
+  const rate = quota(data)
   const { forecast, pricingTable: pricing } = data
   const lifecycle = {
     Active: t('活跃', 'Active'),
@@ -308,7 +351,7 @@ export function UsagePage({
             Codex <span className="tag">{rate?.planType ?? t('套餐未检测', 'Plan unknown')}</span>
           </h2>
           <small>
-            {rate ? new Date(rate.timestamp).toLocaleString() : t('未发现配额快照', 'No quota snapshot')}
+            {rate?.primary || rate?.secondary ? snapshot(t, rate.timestamp) : t('额度未知 · 未发现配额快照', 'Unknown · No quota snapshot')}
           </small>
         </div>
         {rate?.primary && <Meter rate={rate.primary} t={t} />}
@@ -316,7 +359,7 @@ export function UsagePage({
         {rate?.credits && (
           <p>
             {t('点数', 'Credits')} ·{' '}
-            {rate.credits.unlimited ? '∞' : rate.credits.hasCredits ? (rate.credits.balance ?? '—') : '0'}
+            {rate.credits.unlimited ? '∞' : rate.credits.hasCredits ? (rate.credits.balance ?? t('未知', 'Unknown')) : '0'}
           </p>
         )}
         {periods(codex, data.codexStatus)}
@@ -346,91 +389,6 @@ export function UsagePage({
       ) : (
         <p>{t('预测未知', 'Forecast unknown')}</p>
       )}
-
-      <section className="card stack compact">
-        <h2>Claude Code</h2>
-        {periods(claude, data.claudeStatus)}
-      </section>
-      <section className="card stack compact">
-        <h2>Antigravity / Gemini</h2>
-        <SourceInfo t={t} s={data.geminiStatus} />
-        <p>
-          {t('按条目修改时间统计', 'Entry modification times')} · 24h / 7d / 30d / {t('全部', 'All')}
-        </p>
-        {data.geminiStatus && ['Available', 'ParsePartial'].includes(data.geminiStatus.availability) ? (
-          data.activity.map((x) => (
-            <div className="row line" key={x.source}>
-              {x.source}
-              <b>
-                {x.day} / {x.week} / {x.month} / {x.entries}
-              </b>
-            </div>
-          ))
-        ) : (
-          <b>{value(t, data.geminiStatus, 0)}</b>
-        )}
-      </section>
-      <section className="card stack">
-        <h2>{t('Claude 模型分布', 'Claude model distribution')} · 30d</h2>
-        {pricing ? (
-          <details>
-            <summary>
-              {t('定价表', 'Pricing')} v{pricing.version} · {t('更新于', 'Updated')} {pricing.updatedDate} ·{' '}
-              {t('参考估算，非实际账单', 'Reference estimates only, not a bill')}
-            </summary>
-            <div className="scroll">
-              <table>
-                <thead>
-                  <tr>
-                    <th>{pricing.currency} / 1M Tokens</th>
-                    <th>{t('输入', 'Input')}</th>
-                    <th>{t('输出', 'Output')}</th>
-                    <th>{t('缓存读', 'Cache read')}</th>
-                    <th>{t('缓存写', 'Cache write')}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {pricing.rates.map((r) => (
-                    <tr key={r.modelPattern}>
-                      <td>{r.label}</td>
-                      <td>{r.inputPerMillion}</td>
-                      <td>{r.outputPerMillion}</td>
-                      <td>{r.cacheReadPerMillion}</td>
-                      <td>{r.cacheWritePerMillion}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </details>
-        ) : (
-          <p>{t('定价表未知', 'Pricing unavailable')}</p>
-        )}
-        {data.models.map((x) => (
-          <div key={x.model}>
-            <div className="row">
-              <b>
-                {x.model === 'unrecognized-model' ? t('未识别模型', 'Unrecognized model') : x.model} ·{' '}
-                {x.sharePercent.toFixed(1)}%
-              </b>
-              <span>
-                {n(x.tokens.total)} ·{' '}
-                {x.pricingMatched && x.estimatedUsdNullable != null
-                  ? '≈ USD ' + x.estimatedUsdNullable.toFixed(4)
-                  : t('未收录单价 / 未知', 'Price unavailable / Unknown')}
-              </span>
-            </div>
-            <progress value={x.sharePercent} max="100" />
-            {details(x.tokens)}
-          </div>
-        ))}
-        <small>
-          {t(
-            '30 天 API 等效费用为固定单价估算，订阅制不据此另扣费。',
-            '30-day API equivalents use illustrative rates. No additional subscription charge is implied.',
-          )}
-        </small>
-      </section>
 
       <div className="row">
         <h2>
@@ -649,88 +607,181 @@ export function UsagePage({
           </div>
         </form>
       )}
-      {subscriptions.map(
-        ({
-          plan: p,
-          daysRemaining: d,
-          progressPercent,
-          lifecycleState: state,
-          hasPriceChange,
-          promoEndingSoon,
-          effectiveNextPrice,
-        }) => (
-          <section className="card stack compact" key={p.id}>
-            <div className="row">
-              <h2>
-                {p.name} · {p.planTier}
-              </h2>
-              {!['Paused', 'Expired'].includes(state) && (
-                <b className={'tag ' + (d <= 3 ? 'urgent' : d <= 7 ? 'warn' : 'good')}>{days(t, d)}</b>
-              )}
-            </div>
-            <div className="actions">
-              <span
-                className={'tag ' + (state === 'Active' ? 'good' : state === 'Expired' ? 'urgent' : 'warn')}
-              >
-                {lifecycle[state]} {p.pausedAt}
-              </span>
-              {(p.isStudentOrPromo || p.promoEndsOn || p.discountLabel) && (
-                <span className={'tag ' + (promoEndingSoon ? 'warn' : '')}>
-                  🎓 {p.discountLabel || t('优惠', 'Promo')} {p.promoEndsOn && t('优惠至 ', 'until ')}
-                  {p.promoEndsOn} {promoEndingSoon && t('· 14 天内到期', '· ends within 14 days')}
+      <div className="planGrid">
+        {subscriptions.map(
+          ({
+            plan: p,
+            daysRemaining: d,
+            progressPercent,
+            lifecycleState: state,
+            hasPriceChange,
+            promoEndingSoon,
+            effectiveNextPrice,
+          }) => (
+            <section className="card stack compact" key={p.id}>
+              <div className="row">
+                <h2>
+                  {p.name} · {p.planTier}
+                </h2>
+                {!['Paused', 'Expired'].includes(state) && (
+                  <b className={'tag ' + (d <= 3 ? 'urgent' : d <= 7 ? 'warn' : 'good')}>{days(t, d)}</b>
+                )}
+              </div>
+              <div className="actions">
+                <span
+                  className={'tag ' + (state === 'Active' ? 'good' : state === 'Expired' ? 'urgent' : 'warn')}
+                >
+                  {lifecycle[state]} {p.pausedAt}
                 </span>
-              )}
-              {hasPriceChange && (
-                <strong className="warn">
-                  {effectiveNextPrice > p.price ? t('涨价', 'Increase') : t('调价', 'Change')} ·{' '}
-                  {t('当前', 'Current')} {p.currency} {p.price} → {t('下期', 'Next')} {p.currency}{' '}
-                  {effectiveNextPrice}
-                </strong>
-              )}
-            </div>
-            <p>
-              {p.vendor} · {p.renewalDate} · {cycles[p.billingCycle]} · {p.currency} {p.price}{' '}
-              {p.autoRenew ? t('自动续费', 'Auto-renew') : ''}
-            </p>
-            {state !== 'Paused' && (
-              <progress max="100" value={progressPercent} className={d <= 7 ? 'urgent' : ''} />
-            )}
-            {p.monthlyTokenBudget != null && (
+                {(p.isStudentOrPromo || p.promoEndsOn || p.discountLabel) && (
+                  <span className={'tag ' + (promoEndingSoon ? 'warn' : '')}>
+                    🎓 {p.discountLabel || t('优惠', 'Promo')} {p.promoEndsOn && t('优惠至 ', 'until ')}
+                    {p.promoEndsOn} {promoEndingSoon && t('· 14 天内到期', '· ends within 14 days')}
+                  </span>
+                )}
+                {hasPriceChange && (
+                  <strong className="warn">
+                    {effectiveNextPrice > p.price ? t('涨价', 'Increase') : t('调价', 'Change')} ·{' '}
+                    {t('当前', 'Current')} {p.currency} {p.price} → {t('下期', 'Next')} {p.currency}{' '}
+                    {effectiveNextPrice}
+                  </strong>
+                )}
+              </div>
               <p>
-                {t('月预算', 'Monthly budget')} · {n(p.monthlyTokenBudget)}
+                {p.vendor} · {p.renewalDate} · {cycles[p.billingCycle]} · {p.currency} {p.price}{' '}
+                {p.autoRenew ? t('自动续费', 'Auto-renew') : ''}
               </p>
-            )}
-            <div className="actions">
-              {state !== 'Expired' && (
+              {state !== 'Paused' && (
+                <LedgerMeter t={t} label={t('订阅周期', 'Billing cycle')} used={progressPercent} />
+              )}
+              {p.monthlyTokenBudget != null && (
+                <LedgerMeter
+                  t={t}
+                  label={t('月预算', 'Monthly budget') + ' ' + n(p.monthlyTokenBudget) +
+                    t(' Token · 按本机该工具近 30 天估算', ' tokens · local 30-day app estimate')}
+                  used={['Paused', 'Expired'].includes(state) ? null : budgetUsed(data, p)}
+                />
+              )}
+              <div className="actions">
+                {state !== 'Expired' && (
+                  <button
+                    onClick={() =>
+                      transition(p.id, state === 'Active' || state === 'Trial' ? 'Paused' : 'Active')
+                    }
+                  >
+                    {state === 'Active' || state === 'Trial' ? t('暂停', 'Pause') : t('恢复', 'Resume')}
+                  </button>
+                )}
+                {!['CanceledUntilExpiry', 'Expired'].includes(state) && (
+                  <button onClick={() => transition(p.id, 'CanceledUntilExpiry')}>
+                    {t('标记已取消（保留至到期）', 'Mark canceled until expiry')}
+                  </button>
+                )}
+                <button onClick={() => edit(p)}>{t('编辑', 'Edit')}</button>
+                <button onClick={() => save(() => rpc('subscriptions.renew', { id: p.id }))}>
+                  {t('续期下一周期', 'Advance one cycle')}
+                </button>
                 <button
                   onClick={() =>
-                    transition(p.id, state === 'Active' || state === 'Trial' ? 'Paused' : 'Active')
+                    confirm(t('删除订阅记录？', 'Delete record?')) &&
+                    save(() => rpc('subscriptions.delete', { id: p.id }))
                   }
                 >
-                  {state === 'Active' || state === 'Trial' ? t('暂停', 'Pause') : t('恢复', 'Resume')}
+                  {t('删除', 'Delete')}
                 </button>
-              )}
-              {!['CanceledUntilExpiry', 'Expired'].includes(state) && (
-                <button onClick={() => transition(p.id, 'CanceledUntilExpiry')}>
-                  {t('标记已取消（保留至到期）', 'Mark canceled until expiry')}
-                </button>
-              )}
-              <button onClick={() => edit(p)}>{t('编辑', 'Edit')}</button>
-              <button onClick={() => save(() => rpc('subscriptions.renew', { id: p.id }))}>
-                {t('续期下一周期', 'Advance one cycle')}
-              </button>
-              <button
-                onClick={() =>
-                  confirm(t('删除订阅记录？', 'Delete record?')) &&
-                  save(() => rpc('subscriptions.delete', { id: p.id }))
-                }
-              >
-                {t('删除', 'Delete')}
-              </button>
+              </div>
+            </section>
+          ),
+        )}
+      </div>
+      <details className="usageDetails">
+        <summary>{t('更多本地统计 · Claude Code、Antigravity、Gemini 与模型分布', 'More local stats · Claude Code, Antigravity, Gemini and model breakdown')}</summary>
+        <section className="card stack compact">
+          <h2>Claude Code</h2>
+          {periods(claude, data.claudeStatus)}
+        </section>
+        <section className="card stack compact">
+          <h2>Antigravity / Gemini</h2>
+          <SourceInfo t={t} s={data.geminiStatus} />
+          <p>
+            {t('按条目修改时间统计', 'Entry modification times')} · 24h / 7d / 30d / {t('全部', 'All')}
+          </p>
+          {data.geminiStatus && ['Available', 'ParsePartial'].includes(data.geminiStatus.availability) ? (
+            data.activity.map((x) => (
+              <div className="row line" key={x.source}>
+                {x.source}
+                <b>
+                  {x.day} / {x.week} / {x.month} / {x.entries}
+                </b>
+              </div>
+            ))
+          ) : (
+            <b>{value(t, data.geminiStatus, 0)}</b>
+          )}
+        </section>
+        <section className="card stack">
+          <h2>{t('Claude 模型分布', 'Claude model distribution')} · 30d</h2>
+          {pricing ? (
+            <details>
+              <summary>
+                {t('定价表', 'Pricing')} v{pricing.version} · {t('更新于', 'Updated')} {pricing.updatedDate} ·{' '}
+                {t('参考估算，非实际账单', 'Reference estimates only, not a bill')}
+              </summary>
+              <div className="scroll">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>{pricing.currency} / 1M Tokens</th>
+                      <th>{t('输入', 'Input')}</th>
+                      <th>{t('输出', 'Output')}</th>
+                      <th>{t('缓存读', 'Cache read')}</th>
+                      <th>{t('缓存写', 'Cache write')}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {pricing.rates.map((r) => (
+                      <tr key={r.modelPattern}>
+                        <td>{r.label}</td>
+                        <td>{r.inputPerMillion}</td>
+                        <td>{r.outputPerMillion}</td>
+                        <td>{r.cacheReadPerMillion}</td>
+                        <td>{r.cacheWritePerMillion}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </details>
+          ) : (
+            <p>{t('定价表未知', 'Pricing unavailable')}</p>
+          )}
+          {data.models.map((x) => (
+            <div key={x.model}>
+              <div className="row">
+                <b>
+                  {x.model === 'unrecognized-model' ? t('未识别模型', 'Unrecognized model') : x.model} ·{' '}
+                  {x.sharePercent.toFixed(1)}%
+                </b>
+                <span>
+                  {n(x.tokens.total)} ·{' '}
+                  {x.pricingMatched && x.estimatedUsdNullable != null
+                    ? '≈ USD ' + x.estimatedUsdNullable.toFixed(4)
+                    : t('未收录单价 / 未知', 'Price unavailable / Unknown')}
+                </span>
+              </div>
+
+              {details(x.tokens)}
             </div>
-          </section>
-        ),
-      )}
+          ))}
+          <small>
+            {t(
+              '30 天 API 等效费用为固定单价估算，订阅制不据此另扣费。',
+              '30-day API equivalents use illustrative rates. No additional subscription charge is implied.',
+            )}
+          </small>
+        </section>
+
+      </details>
     </>
   )
 }

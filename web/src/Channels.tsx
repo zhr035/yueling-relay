@@ -91,7 +91,7 @@ export function ScopeNote({ t, legend = false }: { t: T; legend?: boolean }) {
             <ProtectionBadge key={x} t={t} level={x} />
           ))}
           <small>
-            {t('未验证时请查看通道原因。熔断会阻止桥接流量。', 'Check each unverified channel for details. A trip blocks bridge traffic.')}
+            {t('未验证可能源于共享桥、等待通道流量或出口信息源暂不可用。熔断会阻止桥接流量。', 'Unverified can mean a shared bridge, awaiting traffic or unavailable exit data. A trip blocks bridge traffic.')}
           </small>
         </div>
       )}
@@ -126,8 +126,8 @@ export function Totals({ channels, t, open }: { channels: Channel[]; t: T; open:
       <small>
         {channels.some((c) => c.externalInstanceDetected)
           ? t(
-              '有外部窗口不受保护。保存工作，关闭旧窗口后从这里重启。',
-              'External windows are unprotected. Save, close them and relaunch here.',
+              '进程身份未证实。外部窗口不受保护，请保存工作，关闭旧窗口后从这里重启。',
+              'Process identity unconfirmed. External windows are unprotected. Save, close them and relaunch here.',
             )
           : t(
               '通道流量不能证明进程身份，也不能保证所有请求都经过代理。',
@@ -209,7 +209,7 @@ export function Matrix(props: Live & PanelProps) {
       cageState: cage?.state,
       tripReason: cage?.tripReason,
     },
-    ...channels.filter((c) => c.isolated),
+    ...channels,
   ]
   return (
     <section className="card stack">
@@ -217,7 +217,7 @@ export function Matrix(props: Live & PanelProps) {
         <Network />
         {t('通道结界', 'Channel protection')}
       </h2>
-      <ScopeNote t={t} />
+      <ScopeNote t={t} legend={channels.length > 0} />
       <p>
         {t(
           '下方是最近验证的 IP。验证会访问第三方 IP 服务，防裸连还会直连一次做对比。全局熔断后无法启动任何工具。',
@@ -247,7 +247,9 @@ export function Matrix(props: Live & PanelProps) {
             (!('protectionReason' in row) || row.protectionReason !== 'ProbeUnavailable') && (
               <small role="alert">{reason(t, 'ProbeUnavailable')}</small>
             )}
-          <LaneActions {...props} appKey={row.appKey} locked={row.cageState === 'Tripped'} />
+          {(!('isolated' in row) || row.isolated) && (
+            <LaneActions {...props} appKey={row.appKey} locked={row.cageState === 'Tripped'} />
+          )}
         </div>
       ))}
     </section>

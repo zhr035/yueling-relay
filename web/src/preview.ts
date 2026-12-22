@@ -37,7 +37,7 @@ function check(sg = false): Identity {
     organization: 'Demo Edge',
     checkedAtUtc: now(),
     directLeak: false,
-    directIp: null,
+    directIp: '192.0.2.15',
   }
 }
 function guard(): Cage {
@@ -93,7 +93,7 @@ export function createPreview(initial: Config, fresh = false) {
         previousIp: '198.51.100.24',
         currentIp: null,
         countryCode: null,
-        closedConnections: 1,
+        closedConnections: 0,
         summary: reason,
       })
   const guards = new Map([['global', global]])
@@ -423,7 +423,7 @@ export function createPreview(initial: Config, fresh = false) {
       case 'config.exportBackup': {
         exported = sanitized()
         const fileName = p.toBackupDir ? backup('backup') : 'yueling-demo.json'
-        return { path: 'C:\\Users\\Demo\\' + fileName, fileName, savedToDisk: true }
+        return { path: '%USERPROFILE%\\' + fileName, fileName, savedToDisk: true }
       }
       case 'config.listBackups':
         return [...backups.values()].reverse().map((x) => x.info)
@@ -780,7 +780,7 @@ export function createPreview(initial: Config, fresh = false) {
       case 'legacy.preview':
         return [
           {
-            source: 'C:\\Users\\Demo\\Legacy\\settings.json',
+            source: '%USERPROFILE%\\Legacy\\settings.json',
             exists: false,
             profile: null,
             codexExePath: null,

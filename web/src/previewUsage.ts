@@ -18,7 +18,7 @@ export function demoPlans(): Plan[] {
   const base: Plan = {
     id: 'plus',
     vendor: 'Codex',
-    name: 'Codex Plus',
+    name: 'Codex',
     planTier: 'Plus',
     billingCycle: 'Monthly',
     cycleDays: 30,
@@ -26,7 +26,7 @@ export function demoPlans(): Plan[] {
     price: 10,
     currency: 'USD',
     autoRenew: true,
-    monthlyTokenBudget: 5000000,
+    monthlyTokenBudget: 9000000,
     notes: '',
     lifecycleState: 'Active',
     pausedAt: null,
