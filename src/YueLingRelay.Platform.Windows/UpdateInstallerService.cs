@@ -16,8 +16,7 @@ public sealed class UpdateInstallerService(ReleaseUpdateChecker checker, string?
     Func<CancellationToken, Task<IProxyBridge?>>? temporaryBridge = null) : IAsyncDisposable
 {
     private const int MaxBytes = 200 * 1024 * 1024;
-    private readonly string directory = Path.Combine(root ?? Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "YueLingRelay"), "updates");
+    private readonly string directory = Path.Combine(root ?? AppDataRootResolver.DataRoot(), "updates");
     private readonly Lock gate = new();
     private volatile UpdateDownloadStatus status = new(UpdateDownloadStage.Idle);
     private volatile UpdateCheckResult? latest;

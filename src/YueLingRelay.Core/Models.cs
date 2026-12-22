@@ -30,6 +30,7 @@ public enum ErrorCode
     YL3021 = 3021, // Launch verification failed
     YL3022 = 3022, // Bridge capacity overloaded
     YL3023 = 3023, // Exit identity or same-family comparison unavailable
+    YL3024 = 3024, // Local listener authentication unavailable or incompatible
     YL4002 = 4002, // Hotkey unavailable
     YL4102 = 4102, // Unsafe file path
     YL4104 = 4104, // Update integrity or policy violation
@@ -91,11 +92,15 @@ public sealed record DiscoveryResult(IReadOnlyList<AppInstallation> Installation
 public sealed record BridgeStatus(string? Address, int ActiveTunnels, long TotalConnections, string? LastConnection,
     long Generation, string ActiveProfileId, string ActiveProfileName, ProxyProtocol ActiveProtocol,
     int OldGenerationTunnels, long BytesSent, long BytesReceived, BindingState BindingState, ErrorCode? LastErrorCode,
-    int EnabledRules = 0, long EstablishedTunnels = 0, long CurrentGenerationEstablishedTunnels = 0);
+    int EnabledRules = 0, long EstablishedTunnels = 0, long CurrentGenerationEstablishedTunnels = 0, bool LocalProxyAuthActive = false);
 public sealed record ProxyKeyState(string Key, bool Present, string? Hash);
 public sealed record EnvironmentSnapshot(ProxyKeyState[] Process, ProxyKeyState[] User, int HkcuWrites = 0, EnvironmentFinding[]? Findings = null);
 public sealed record LaunchRequest(string Executable, LaunchMode Mode, IPEndPoint? Bridge, TimeSpan Timeout,
-    bool CaptureUntilExit = false, string? WorkingDirectory = null, string? CliPath = null, bool ObserveStartup = false);
+    bool CaptureUntilExit = false, string? WorkingDirectory = null, string? CliPath = null, bool ObserveStartup = false)
+{
+    [System.Text.Json.Serialization.JsonIgnore]
+    public ILocalProxyGrant? LocalProxyGrant { get; init; }
+}
 public sealed record LaunchResult(int Pid, int? ExitCode, string Stdout, string Stderr)
 {
     public DateTimeOffset? StartedAtUtc { get; init; }

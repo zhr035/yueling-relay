@@ -11,10 +11,13 @@ public static class ChildEnvironmentBuilder
 {
     internal static readonly string[] Keys = ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"];
 
-    public static ProcessStartInfo Build(string path, LaunchMode mode, IPEndPoint? bridge = null)
+    public static ProcessStartInfo Build(string path, LaunchMode mode, IPEndPoint? bridge = null,
+        ILocalProxyGrant? grant = null)
     {
         if (!Enum.IsDefined(mode)) throw new ArgumentOutOfRangeException(nameof(mode));
         var info = new ProcessStartInfo(path) { UseShellExecute = false };
+        if (grant != null && mode is not (LaunchMode.BridgeDirect or LaunchMode.BridgeProxy))
+            throw new ProxyException(ErrorCode.YL3024);
         if (mode == LaunchMode.FollowDefault) return info;
         foreach (string key in info.Environment.Keys.Where(k => Keys.Contains(k, StringComparer.OrdinalIgnoreCase)).ToArray())
             info.Environment.Remove(key);
@@ -23,7 +26,8 @@ public static class ChildEnvironmentBuilder
         {
             if (bridge == null || !bridge.Address.Equals(IPAddress.Loopback) || bridge.Port == 0)
                 throw new ArgumentException("Expected an IPv4 loopback bridge");
-            foreach (var key in Keys[..3]) info.Environment[key] = $"http://{bridge}";
+            var url = grant?.TakeProxyUrl(bridge) ?? $"http://{bridge}";
+            foreach (var key in Keys[..3]) info.Environment[key] = url;
             info.Environment["NO_PROXY"] = "localhost,127.0.0.1,::1";
         }
         return info;

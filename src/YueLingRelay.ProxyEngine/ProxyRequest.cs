@@ -9,10 +9,11 @@ internal sealed record ProxyRequest(string Host, int Port, byte[]? OriginHeader,
 {
     private const int Limit = 16 * 1024;
 
-    public static async Task<ProxyRequest> ReadAsync(Stream stream, CancellationToken token)
+    public static async Task<ProxyRequest> ReadAsync(Stream stream, CancellationToken token,
+        Func<string, bool>? authenticate = null)
     {
         var (header, prefix) = await ReadHeaderAsync(stream, token);
-        return Parse(Encoding.Latin1.GetString(header.Span[..^4]), prefix);
+        return Parse(Encoding.Latin1.GetString(header.Span[..^4]), prefix, authenticate);
     }
 
     internal static async Task<(ReadOnlyMemory<byte> Header, ReadOnlyMemory<byte> Prefix)> ReadHeaderAsync(
@@ -34,7 +35,7 @@ internal sealed record ProxyRequest(string Host, int Port, byte[]? OriginHeader,
         throw new InvalidDataException("Header too large");
     }
 
-    private static ProxyRequest Parse(string header, ReadOnlyMemory<byte> prefix)
+    private static ProxyRequest Parse(string header, ReadOnlyMemory<byte> prefix, Func<string, bool>? authenticate)
     {
         string[] lines = header.Split("\r\n");
         string[] parts = lines[0].Split(' ');
@@ -44,6 +45,7 @@ internal sealed record ProxyRequest(string Host, int Port, byte[]? OriginHeader,
 
         long? length = null;
         bool seenHost = false;
+        string? authorization = null;
         var hop = lines.Skip(1).Where(line => line.StartsWith("Connection:", StringComparison.OrdinalIgnoreCase)
             || line.StartsWith("Proxy-Connection:", StringComparison.OrdinalIgnoreCase))
             .SelectMany(line => line[(line.IndexOf(':') + 1)..].Split(',', StringSplitOptions.TrimEntries))
@@ -67,10 +69,14 @@ internal sealed record ProxyRequest(string Host, int Port, byte[]? OriginHeader,
                     if (seenHost || value.Length == 0) throw new InvalidDataException();
                     seenHost = true;
                     break;
+                case "proxy-authorization":
+                    // Never retain this hop's credentials in either representation or the request record.
+                    if (authenticate != null && authorization != null) throw new LocalAuthRequiredException();
+                    authorization = value;
+                    break;
                 case "connection":
                 case "proxy-connection":
                 case "proxy-authenticate":
-                case "proxy-authorization":
                 case "keep-alive":
                 case "trailer":
                 case "te":
@@ -80,6 +86,9 @@ internal sealed record ProxyRequest(string Host, int Port, byte[]? OriginHeader,
                     break;
             }
         }
+
+        if (authenticate != null && (authorization == null || !authenticate(authorization)))
+            throw new LocalAuthRequiredException();
 
         string target = parts[1];
         if (parts[0] == "CONNECT")

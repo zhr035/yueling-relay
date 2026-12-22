@@ -37,9 +37,13 @@ public sealed class ChildProcessLauncher : IProcessLauncher
             return await Task.Run(async () =>
             {
                 string executable = LaunchPath(request.Executable);
-                var info = ChildEnvironmentBuilder.Build(executable, request.Mode, request.Bridge);
+                var grant = request.LocalProxyGrant;
+                if (grant != null && (request.CaptureUntilExit || request.CliPath == null))
+                    throw new ProxyException(ErrorCode.YL3024);
+                var info = ChildEnvironmentBuilder.Build(executable, request.Mode, request.Bridge, grant);
                 if (request.WorkingDirectory != null) info.WorkingDirectory = request.WorkingDirectory;
-                if (request.CliPath is { } cli)
+                if (grant != null) info.ArgumentList.Add(request.CliPath!);
+                else if (request.CliPath is { } cli)
                 {
                     info.ArgumentList.Add("-NoProfile");
                     info.ArgumentList.Add("-NoExit");
@@ -50,6 +54,19 @@ public sealed class ChildProcessLauncher : IProcessLauncher
                 {
                     token.ThrowIfCancellationRequested();
                     using var child = Process.Start(info) ?? throw new InvalidOperationException("Launch failed");
+                    if (grant != null)
+                    {
+                        foreach (var key in ChildEnvironmentBuilder.Keys) info.Environment.Remove(key);
+                        // A separate handle watches only this child. An old exit cannot revoke a newer grant.
+                        var watch = Process.GetProcessById(child.Id);
+                        try
+                        {
+                            if (watch.StartTime != child.StartTime) throw new ProxyException(ErrorCode.YL3024);
+                            watch.Exited += (_, _) => { grant.Dispose(); watch.Dispose(); };
+                            watch.EnableRaisingEvents = true;
+                        }
+                        catch { watch.Dispose(); throw; }
+                    }
                     var started = child.StartTime.ToUniversalTime();
                     if (request.ObserveStartup)
                     {

@@ -106,12 +106,16 @@ pnpm --version
 
 「直连启动」影响这座桥接收的所有新连接。需要分流时选「走代理启动（推荐）」，即使当前节点显示 Direct。停桥会断开现有连接，重启桥可能换端口，原进程持有的旧地址不会自动更新。
 
-「应用独立通道」可刷新当前用户注册的 MSIX、CLI 和自定义 EXE。MSIX 以包清单中可见的主入口和执行别名为准。缺少可用别名时检查应用执行别名设置。CLI 可指定已存在的本地工作目录。CLI 使用独立 PowerShell 终端，支持 EXE、CMD 和 PS1，脚本仍受系统执行策略限制。请先检查发现的路径是否可信。自定义 EXE 用文件选择器添加，移除只删除列表记录。
+「应用独立通道」可刷新当前用户注册的 MSIX、CLI 和自定义 EXE。MSIX 以包清单中可见的主入口和执行别名为准。缺少可用别名时检查应用执行别名设置。CLI 可指定已存在的本地工作目录。普通 CLI 启动使用独立 PowerShell 终端，支持 EXE、CMD 和 PS1，脚本仍受系统执行策略限制。请先检查发现的路径是否可信。自定义 EXE 用文件选择器添加，移除只删除列表记录。
 
 从首页或应用独立通道启动后，让目标应用产生一次新请求。到「连接监控」看活跃隧道和最近 100 条记录，核对目标、命中规则、故障组、实际出口、代次和流量。「待命就绪」表示本地端口已打开。「正在转发」表示观察到连接，无法据此识别具体进程。客户端不使用环境变量、命中 NO_PROXY、复用单实例或保持原隧道时，新请求可能不会出现。请自行保存工作、正常退出旧实例并重新启动。
 
 <a id="channels"></a>
 ### 应用级独立回环通道
+
+**本地临时认证**　共享桥、桌面端与普通 CLI 启动默认未认证。同机能访问回环端口的进程均可能使用它。对于可信的 npm 版 Gemini CLI 0.72.0，选择 gemini.cmd 并保存独立通道，使用桥接模式，点击「带临时认证启动」。月玲直接以 Program Files 下的 Node 24.19.0 运行 bundle/gemini.js。仅[代理组件通过了本机实测](P2-6.md)，其他网络库、扩展和完整应用行为未验证。
+
+每次认证启动都会让上一份口令失效。子进程退出、启动失败或桥停止时也会撤销，已建立隧道不会因此自动关闭。监听仍要求认证时，没有有效口令的新请求返回 407。切换认证模式请先关闭相关会话并重启月玲。进程身份始终未证实，同账户代码可能读取环境，子进程也可能继续传递环境变量。请只启动可信软件。
 
 需要让 Codex 换出口、Claude 保持原连接时，先打开「应用独立通道」。每张卡对应一个安装入口。同厂商的桌面端和 CLI 可以分别配置。
 
@@ -285,6 +289,8 @@ HEAD 不验证模型调用、账号权益或 WebSocket 升级。证书校验遵�
 <a id="backup"></a>
 ## 6　备份、更新、升级与回滚
 
+启动时仅对系统 LocalAppData 基准目录解析一次，支持本地盘迁移联接。应用数据统一放在其物理目录下的 YueLingRelay（隔离模式再加 Isolated）。不接受 UNC、映射网络盘或应用目录下的联接。手动选取导入导出文件时仍应使用物理路径。
+
 ### 无凭据备份和导入
 
 - 在「进阶工具 → 设置与更新 → 本地配置备份」点「导出配置备份（无凭据）」选择文件，或「快速保存到本地备份目录」。本地文件位于 `%LOCALAPPDATA%\YueLingRelay\backups\`。备份和自动回滚快照不含代理凭据或 IP 检测 Key，但可能包含节点地址、路径、规则和订阅信息，请私密保存。
@@ -341,6 +347,7 @@ HEAD 不验证模型调用、账号权益或 WebSocket 升级。证书校验遵�
 | YL3021 | 启动前出口核验未通过，未创建子进程。检查代理、地区和启动模式。 |
 | YL3999 | 宿主发生未归类错误。保留脱敏报告与复现步骤。 |
 | YL4001 / YL4002 | 配置损坏被隔离 / 全局快捷键不可用。 |
+| YL3024 | 本地认证条件不满足或监听模式冲突。检查独立通道、桥接模式与已测版本。没有自动降级。 |
 | YL4101 / YL4102 / YL4103 | 旧版配置读取失败 / 已剔除凭据或拒绝不安全的备份操作 / 已忽略无效路径。导入报 YL4102 时请检查格式并重新预览。 |
 | YL4104 | 更新资产、官方摘要或安全边界校验失败。请勿跳过校验，可切换线路重试。 |
 
@@ -364,6 +371,10 @@ HEAD 不验证模型调用、账号权益或 WebSocket 升级。证书校验遵�
 **Quota & subscriptions.** The Codex bar shows remaining capacity (100% minus used). Above 40% is green, above 15% through 40% is amber, and 15% or less is red. Check both the used figure and the reset timer. Local scans run at startup, when opening this page, every 60 seconds on Home or this page and on manual refresh. Plan and budget currency changes, imports and restores also refresh usage. For Codex and Claude JSONL modified in the past 30 days, scans keep numeric metrics, flags, timestamps and fixed plan and model categories. Unknown names appear as Unrecognized model or Plan unknown. Invalid balances are discarded. One-way SHA-256 hashes deduplicate Claude records during the scan. Bodies and prompts are skipped. `ZeroMemory` clears each used line and both full buffers at file exit, including failures and cancellation. Antigravity / Gemini contribute only modification times and counts. Read event deltas alongside source confidence. Unknown means missing evidence. Zero means no observed usage in the window. Compare the current monthly equivalent, next month's forecast and 30-day auto-renewals. Paused, canceled and expired plans are excluded from spending. Advancing a cycle only edits the ledger.
 
 **Diagnose.** Select a profile or app channel and run one or all of Codex, Claude, Gemini, Antigravity and Cursor. Follow the first failed layer from network, configuration, DNS, TCP, proxy handshake and authentication through tunnel, target TLS and HTTP. A 401 confirms reachability. Check access for 403, wait on 429 and investigate service availability for 5xx. HEAD does not test model usage or WebSocket upgrades. Export locally, review the redacted JSON and copy the Markdown summary.
+
+**Local authentication.** Shared, desktop and ordinary CLI launches leave loopback accessible to other local processes. Only the isolated npm Gemini CLI 0.72.0 gemini.cmd entry has an opt-in launch button. Use a bridge mode. Relay runs its script directly with Node 24.19.0 under Program Files. Only the [proxy component](P2-6.md) was tested. Relaunch, process exit, launch failure and bridge shutdown revoke the password for new requests. Existing tunnels may persist. Missing or invalid credentials receive 407. Restart Relay to change listener modes. YL3024 blocks unsupported launches. Same-account code and descendants may see the environment. Authentication cannot establish process identity.
+
+**Migrated profiles.** Relay resolves the local LocalAppData base once and uses its physical path. Network paths and child junctions are rejected. Select physical paths for manual imports and exports.
 
 **Backups and upgrades.** Export without credentials. Choose a regular .json file (512 KiB import limit). Avoid the app's config/settings.json and directories named secrets, recovery, .codex, .claude or .gemini. Relay rejects multiple hard links and reparse points at the file or any ancestor, including junctions and symlinks. It verifies the final path and uses that handle for I/O. Snapshots require approved filenames directly under backups. For YL4102 check the format, size and path. Review an import and confirm within ten minutes. Restore the pre-import snapshot in Settings to undo it, then re-enter proxy credentials. The IP lookup key is excluded too. Startup checks are optional. ProxyFirst can fall back to direct GitHub and then a mirror for binaries. DirectGitHub skips mirrors. Mirror still gets metadata and checksums directly from GitHub. After download verification, Setup is checked again before launch. Save work before confirming the restart. For ZIP updates, open the download folder and extract separately. YL4104 means verification failed. Stop and retry via a trusted route. See [Upgrade & Rollback](../CHANGELOG.md#upgrade) for shared settings and downgrade instructions.
 

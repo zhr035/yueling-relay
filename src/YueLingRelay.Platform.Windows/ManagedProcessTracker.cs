@@ -111,7 +111,7 @@ public static class ProcessInspector
             {
                 bool owned = managedPids.Contains(process.Id) &&
                     (started == null || process.StartTime.ToUniversalTime() == started.Value.UtcDateTime);
-                // The managed CLI process is its PowerShell host, not the script or native tool.
+                // Track the CLI host (PowerShell or the directly launched Node runtime) by PID and start time.
                 if (!(owned && app.IsCli))
                 {
                     if (!process.ProcessName.Equals(image, StringComparison.OrdinalIgnoreCase)) continue;

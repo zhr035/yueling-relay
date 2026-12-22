@@ -8,7 +8,7 @@ using YueLingRelay.Core;
 namespace YueLingRelay.ProxyEngine;
 
 public sealed class LoopbackProxyBridge(RouteSnapshotStore? routes = null, IUpstreamConnector? connector = null,
-    string appKey = "global", string appName = "Shared Bridge") : IProxyBridge
+    string appKey = "global", string appName = "Shared Bridge") : IProxyBridge, IAuthenticatedListener
 {
     private readonly ConnectionRegistry registry = new(routes ?? new(), appKey, appName);
     public ProfileHealthTracker Health { get; internal init; } = new();
@@ -43,7 +43,15 @@ public sealed class LoopbackProxyBridge(RouteSnapshotStore? routes = null, IUpst
     }
     public void ResetBreaker() => registry.ResetBreaker();
 
-    public BridgeStatus Status => registry.Status(Interlocked.Read(ref total));
+    private volatile LocalProxyGrant? grant;
+    public BridgeStatus Status
+    {
+        get
+        {
+            var status = registry.Status(Interlocked.Read(ref total));
+            return status with { LocalProxyAuthActive = grant != null && status.Address != null };
+        }
+    }
     public BridgeConnectionsSnapshot GetConnectionsSnapshot() => registry.Snapshot();
     public Task<SwitchResult> SwitchRouteAsync(RouteSnapshot next, SwitchMode mode, CancellationToken ct = default) =>
         registry.SwitchAsync(next, mode, ct);
@@ -51,15 +59,36 @@ public sealed class LoopbackProxyBridge(RouteSnapshotStore? routes = null, IUpst
     public async Task<bool> CloseConnectionAsync(long connectionId, CancellationToken ct = default) =>
         await registry.CloseAsync(connectionId, ct) != 0;
 
-    public async Task StartAsync(CancellationToken cancellationToken = default)
+    public Task StartAsync(CancellationToken cancellationToken = default) =>
+        StartCoreAsync(false, cancellationToken);
+
+    public async Task<ILocalProxyGrant> StartAuthenticatedAsync(CancellationToken cancellationToken = default)
+    {
+        if (appKey.Equals("global", StringComparison.OrdinalIgnoreCase)) throw new ProxyException(ErrorCode.YL3024);
+        return await StartCoreAsync(true, cancellationToken) ?? throw new ProxyException(ErrorCode.YL3024);
+    }
+
+    private LocalProxyGrant Rotate(IPEndPoint endpoint)
+    {
+        var next = new LocalProxyGrant(endpoint);
+        grant?.Dispose();
+        grant = next;
+        return next;
+    }
+
+    private async Task<LocalProxyGrant?> StartCoreAsync(bool authenticate, CancellationToken cancellationToken)
     {
         await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             ObjectDisposedException.ThrowIf(disposed, this);
+            // Never downgrade a protected lane or silently take over an existing open listener.
+            if (!authenticate && grant != null || authenticate && lifetime != null && grant == null)
+                throw new ProxyException(ErrorCode.YL3024);
             if (lifetime != null)
             {
-                if (!serving!.IsCompleted && Status.BindingState != BindingState.Failed) return;
+                if (!serving!.IsCompleted && Status.BindingState != BindingState.Failed)
+                    return authenticate ? Rotate(IPEndPoint.Parse(Status.Address!)) : null;
                 await DrainAsync().ConfigureAwait(false);
                 cancellationToken.ThrowIfCancellationRequested();
             }
@@ -69,6 +98,7 @@ public sealed class LoopbackProxyBridge(RouteSnapshotStore? routes = null, IUpst
             {
                 listener.Start();
                 local = (IPEndPoint)listener.LocalEndpoint;
+                if (authenticate) Rotate(local);
                 if (!Transport.Listeners.TryAdd(local.Port, 0))
                     throw new InvalidOperationException("Listener already registered.");
             }
@@ -82,6 +112,7 @@ public sealed class LoopbackProxyBridge(RouteSnapshotStore? routes = null, IUpst
             lifetime = new();
             var token = lifetime.Token;
             serving = Task.Run(() => ServeAsync(listener, local, token));
+            return grant;
         }
         finally { gate.Release(); }
     }
@@ -104,6 +135,7 @@ public sealed class LoopbackProxyBridge(RouteSnapshotStore? routes = null, IUpst
     // Only lifecycle callers take gate. The listener owns socket cleanup and never waits on gate.
     private async Task DrainAsync()
     {
+        grant?.Dispose();
         using var source = lifetime!;
         await ObserveAsync(source.CancelAsync(), "Listener cancellation", source.Token).ConfigureAwait(false);
         await ObserveAsync(serving!, "Listener drain", source.Token).ConfigureAwait(false);
@@ -194,6 +226,8 @@ public sealed class LoopbackProxyBridge(RouteSnapshotStore? routes = null, IUpst
         finally { Interlocked.Decrement(ref rejecting); }
     }
 
+    private bool Authenticate(string value) => grant?.Matches(value) == true;
+
     private async Task HandleAsync(TcpClient client, IPEndPoint local, ProcessConnectionBudget.Lane.Lease lease,
         CancellationToken token)
     {
@@ -208,7 +242,16 @@ public sealed class LoopbackProxyBridge(RouteSnapshotStore? routes = null, IUpst
             using var setup = CancellationTokenSource.CreateLinkedTokenSource(token);
             setup.CancelAfter(TimeSpan.FromSeconds(15));
             var stream = client.GetStream();
-            var request = await ProxyRequest.ReadAsync(stream, setup.Token);
+            ProxyRequest request;
+            try
+            {
+                request = await ProxyRequest.ReadAsync(stream, setup.Token, grant == null ? null : Authenticate);
+            }
+            catch (LocalAuthRequiredException)
+            {
+                await RespondAsync(client, ErrorCode.YL3024, true, token);
+                return;
+            }
             pendingBody = request.Length > request.Prefix.Length;
             entry = registry.Register(request, token);
             using var cancelSetup = entry.Stop.Token.Register(setup.Cancel);
@@ -311,6 +354,7 @@ public sealed class LoopbackProxyBridge(RouteSnapshotStore? routes = null, IUpst
         {
             ErrorCode.YL1001 or ErrorCode.YL3015 => "400 Bad Request",
             ErrorCode.YL3020 or ErrorCode.YL3022 => $"503 Service Unavailable\r\nX-YueLing-Error: {failure}",
+            ErrorCode.YL3024 => "407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"YueLingRelay\"",
             ErrorCode.YL3016 => "403 Forbidden",
             ErrorCode.YL3004 => "408 Request Timeout",
             _ => "502 Bad Gateway"

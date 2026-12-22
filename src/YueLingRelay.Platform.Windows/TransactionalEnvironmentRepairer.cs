@@ -95,27 +95,24 @@ public sealed class TransactionalEnvironmentRepairer(IUserEnvironmentStore store
 
     private void Persist(Transaction tx)
     {
-        Directory.CreateDirectory(directory);
-        var path = FileName(tx.Id);
-        var temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        try
-        {
-            using (var file = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-            {
-                JsonSerializer.Serialize(file, tx, Json);
-                file.Flush(true);
-            }
-            File.Move(temp, path, true);
-        }
-        finally { File.Delete(temp); }
+        using var parent = VerifiedFilePath.OpenDirectoryLease(directory, create: true);
+        AtomicSettingsStore.WriteAtomic(parent, Path.GetFileName(FileName(tx.Id)), file => JsonSerializer.Serialize(file, tx, Json));
     }
 
-    private static Transaction Load(string path) =>
-        JsonSerializer.Deserialize<Transaction>(File.ReadAllBytes(path), Json) ?? throw new InvalidDataException();
+    private Transaction Load(string path)
+    {
+        using var parent = VerifiedFilePath.OpenDirectoryLease(directory);
+        using var file = parent.OpenExisting(Path.GetFileName(path)) ?? throw new FileNotFoundException();
+        return JsonSerializer.Deserialize<Transaction>(file, Json) ?? throw new InvalidDataException();
+    }
 
     public Task<RepairSummary[]> ListTransactionsAsync(CancellationToken ct = default) => Locked(() =>
-        !Directory.Exists(directory) ? Array.Empty<RepairSummary>() : Directory.EnumerateFiles(directory, "tx-*.json")
-            .Select(p => Load(p).Summary()).OrderByDescending(s => s.Created).ToArray(), ct);
+    {
+        if (!Directory.Exists(directory)) return Array.Empty<RepairSummary>();
+        using var parent = VerifiedFilePath.OpenDirectoryLease(directory);
+        return Directory.EnumerateFiles(parent.FinalDirectory, "tx-*.json")
+            .Select(p => Load(p).Summary()).OrderByDescending(s => s.Created).ToArray();
+    }, ct);
 
     public Task<RepairSummary> ApplyAsync(RepairPreview[] selected, CancellationToken ct = default) => Locked(() =>
     {

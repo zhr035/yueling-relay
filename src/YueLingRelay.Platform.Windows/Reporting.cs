@@ -26,7 +26,7 @@ public sealed class RedactingLogStore(string directory)
 {
     private const int Limit = 2 * 1024 * 1024;
     private static readonly Lock Gate = new();
-    private string FileAt(int index) => Path.Combine(directory, index == 0 ? "relay.log" : $"relay.{index}.log");
+    private static string FileAt(int index) => index == 0 ? "relay.log" : $"relay.{index}.log";
 
     public void Append(string message)
     {
@@ -37,11 +37,17 @@ public sealed class RedactingLogStore(string directory)
             var bytes = Encoding.UTF8.GetBytes(line + Environment.NewLine);
             lock (Gate)
             {
-                Directory.CreateDirectory(directory);
-                if (File.Exists(FileAt(0)) && new FileInfo(FileAt(0)).Length + bytes.Length > Limit)
+                using var parent = VerifiedFilePath.OpenDirectoryLease(directory, create: true);
+                bool rotate;
+                using (var current = parent.OpenExisting(FileAt(0))) rotate = current?.Length + bytes.Length > Limit;
+                if (rotate)
                     for (int i = 4; i >= 1; i--)
-                        if (File.Exists(FileAt(i - 1))) File.Move(FileAt(i - 1), FileAt(i), true);
-                using var file = new FileStream(FileAt(0), FileMode.Append, FileAccess.Write, FileShare.Read);
+                    {
+                        using var old = parent.OpenExisting(FileAt(i - 1), deleteAccess: true);
+                        if (old != null) parent.Rename(old, FileAt(i - 1), FileAt(i), replace: true);
+                    }
+                using var file = parent.OpenFile(FileAt(0), FileMode.OpenOrCreate, write: true, deleteAccess: false);
+                file.Seek(0, SeekOrigin.End);
                 file.Write(bytes);
             }
         }
@@ -51,8 +57,23 @@ public sealed class RedactingLogStore(string directory)
     public string[] Recent()
     {
         lock (Gate)
-            return [.. Enumerable.Range(0, 5).Select(FileAt).Where(File.Exists)
-                .SelectMany(path => File.ReadLines(path).TakeLast(100).Reverse()).Take(100).Select(LogRedactor.Clean)];
+        {
+            if (!Directory.Exists(directory)) return [];
+            using var parent = VerifiedFilePath.OpenDirectoryLease(directory);
+            List<string> recent = [];
+            for (int i = 0; i < 5 && recent.Count < 100; i++)
+            {
+                using var file = parent.OpenExisting(FileAt(i));
+                if (file == null) continue;
+                using var reader = new StreamReader(file);
+                IEnumerable<string> Lines()
+                {
+                    while (reader.ReadLine() is { } line) yield return line;
+                }
+                recent.AddRange(Lines().TakeLast(100 - recent.Count).Reverse().Select(LogRedactor.Clean));
+            }
+            return [.. recent];
+        }
     }
 }
 
@@ -67,7 +88,7 @@ public sealed class DiagnosticReportExporter(string directory, RedactingLogStore
         var data = new
         {
             version = VersionInfo.CurrentVersion, os = Environment.OSVersion.VersionString,
-            bridge = new { bridge.BindingState, bridge.ActiveProtocol, bridge.ActiveTunnels, bridge.LastErrorCode, bridge.Generation },
+            bridge = new { bridge.BindingState, bridge.ActiveProtocol, bridge.ActiveTunnels, bridge.LastErrorCode, bridge.Generation, bridge.LocalProxyAuthActive },
             rules = settings.Rules.Length, groups = settings.FailoverGroups.Length,
             installations = scan.Installations.Select(i => new { i.Kind, i.Version, path = InstallationPath(i.Executable) }),
             diagnostics = report == null ? null : new { report.CheckedAt, report.BindingState, report.ScopeVendor, report.Endpoints, report.VendorSummaries },
@@ -76,10 +97,11 @@ public sealed class DiagnosticReportExporter(string directory, RedactingLogStore
             recent = connections.Recent.Select(r => new { r.Method, r.State, r.ErrorCode, r.BytesReceived, r.BytesSent, r.EndedAtUtc }),
             logs = logs.Recent()
         };
-        Directory.CreateDirectory(directory);
+        using var parent = VerifiedFilePath.OpenDirectoryLease(directory, create: true);
         var json = new JsonSerializerOptions(JsonSerializerDefaults.Web)
             { WriteIndented = true, Converters = { new JsonStringEnumConverter(), new SafeString() } };
-        await File.WriteAllTextAsync(Path.Combine(directory, name), JsonSerializer.Serialize(data, json), ct);
+        using (var file = parent.OpenFile(name, FileMode.CreateNew, write: true, deleteAccess: false))
+            await JsonSerializer.SerializeAsync(file, data, json, ct);
         var summary = new StringBuilder($"# YueLing Relay {VersionInfo.CurrentVersion} · {data.os}\n\n{bridge.BindingState} · Rules {data.rules} · Groups {data.groups}\n");
         foreach (var card in report?.VendorSummaries ?? [])
             summary.AppendLine($"- {card.VendorName} · {card.OverallState} · {card.Summary}");

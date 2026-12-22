@@ -19,7 +19,14 @@ internal static class Program
         using var single = new Mutex(true, instance + ".SingleInstance", out bool first);
         if (!first) { activate.Set(); return; }
         var app = new Application();
-        var window = new RelayWindow(args);
+        RelayWindow window;
+        try { window = new RelayWindow(args); }
+        catch (ProxyException ex) when (ex.Code == ErrorCode.YL4102)
+        {
+            single.ReleaseMutex();
+            MessageBox.Show("YL4102 · 无法确认本机应用数据目录。请检查 LocalAppData 路径。", "YueLing Relay");
+            return;
+        }
         var wait = ThreadPool.RegisterWaitForSingleObject(activate,
             (_, _) => app.Dispatcher.InvokeAsync(window.Restore), null, Timeout.Infinite, false);
         try { app.Run(window); }
@@ -33,6 +40,7 @@ public sealed class RelayWindow : Window, IDesktopActions
     private readonly WebView2 view = new() { DefaultBackgroundColor = System.Drawing.Color.FromArgb(11, 9, 23) };
     private readonly LoopbackProxyBridge proxy;
     private readonly string dataRoot;
+    private IDisposable? webViewDirectory;
     private readonly WindowsSystemEventSource systemEvents = new();
     private readonly AppBridgePool pool;
     private readonly CancellationTokenSource closing = new();
@@ -122,8 +130,7 @@ public sealed class RelayWindow : Window, IDesktopActions
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         Background = new SolidColorBrush(Color.FromRgb(11, 9, 23));
         Content = view;
-        dataRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "YueLingRelay");
-        if (args.Contains("--isolated")) dataRoot = Path.Combine(dataRoot, "Isolated");
+        dataRoot = AppDataRootResolver.DataRoot(args.Contains("--isolated"));
         var credentials = new DpapiCredentialStore(Path.Combine(dataRoot, "secrets"));
         var settingsStore = new AtomicSettingsStore(Path.Combine(dataRoot, "config"));
         var connector = new CompositeUpstreamConnector(new ConfiguredCredentials(settingsStore, credentials));
@@ -185,6 +192,9 @@ public sealed class RelayWindow : Window, IDesktopActions
                 () => rpc.Store.Current, SendAsync, () => cage.Status, () => rpc.Discovered,
                 () => pool.AnyTripped, () => pool.GetCombinedConnectionsSnapshot().OldGenerationCount);
             var data = Path.Combine(dataRoot, "WebView2");
+            var pin = await Task.Run(() => AppDataRootResolver.PinDirectory(data), closing.Token);
+            if (closing.IsCancellationRequested) { pin.Dispose(); return; }
+            webViewDirectory = pin;
             var environment = await CoreWebView2Environment.CreateAsync(userDataFolder: data);
             if (closing.IsCancellationRequested) return;
             await view.EnsureCoreWebView2Async(environment);
@@ -208,7 +218,9 @@ public sealed class RelayWindow : Window, IDesktopActions
         {
             System.Diagnostics.Trace.TraceError("WebView2 init: {0}", ex.GetType().Name);
             if (!closing.IsCancellationRequested)
-                MessageBox.Show(this, $"WebView2 初始化失败 ({ex.GetType().Name})", Title);
+                MessageBox.Show(this, ex is ProxyException { Code: ErrorCode.YL4102 }
+                    ? "YL4102 · 应用数据路径不安全。请检查目录联接和文件链接。"
+                    : $"WebView2 初始化失败 ({ex.GetType().Name})", Title);
         }
     }
 
@@ -270,6 +282,7 @@ public sealed class RelayWindow : Window, IDesktopActions
         finally { systemEvents.Dispose(); }
         hotkeys?.Dispose();
         view.Dispose();
+        webViewDirectory?.Dispose();
         drained = true;
         Close();
     }

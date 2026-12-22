@@ -38,8 +38,7 @@ public sealed class ConfigBackupService(AtomicSettingsStore store, string? root 
     }
 
     private static readonly Regex FilePattern = new(@"\A(?:pre-import|backup)-[0-9]{8}-[0-9]{6}(?:-[0-9]{7})?\.json\z");
-    private readonly string directory = Path.Combine(root ?? (Path.GetFileName(store.DirectoryPath) == "config"
-        ? Path.GetDirectoryName(Path.GetFullPath(store.DirectoryPath))! : store.DirectoryPath), "backups");
+    private readonly string directory = Path.Combine(root ?? store.DataRoot, "backups");
     private sealed record Pending(string Token, RelaySettings Settings, DateTimeOffset Deadline);
     private Pending? pending;
 

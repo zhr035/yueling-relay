@@ -88,6 +88,20 @@ test('preview separates exit, isolated traffic and identity in both languages', 
     assert.doesNotMatch(matrix, /已观察到通道流量|Channel traffic observed/)
   }
 })
+test('local authentication and process identity remain separate in both languages', () => {
+  const call = createPreview(initial)
+  const channels = call('channels.list')
+  assert.equal(call('bridge.status').localProxyAuthActive, false)
+  assert.ok(channels.every(c => c.localProxyAuthActive === false))
+  assert.throws(() => call('launch.startCli', { localProxyAuth: true }), /YL3024/)
+  for (const t of [zh, en]) {
+    const props = { t, config: call('settings.get'), status: call('bridge.status'), cage: call('cage.status') }
+    const html = render(Channels, { ...props, channels: channels.map((c, i) => ({ ...c, localProxyAuthActive: i === 0 })) })
+    assert.match(html, t(/已启用本地临时认证/, /Temporary local authentication enabled/))
+    assert.match(html, t(/本地认证未启用/, /Local authentication off/))
+    assert.match(html, t(/进程身份未证实/, /Process identity unconfirmed/))
+  }
+})
 test('channel capacity refusal shows YL3022 and the reason in both languages', () => {
   const call = createPreview(initial)
   const channel = { ...call('channels.list')[0], lastErrorCode: 'YL3022' }

@@ -55,7 +55,7 @@ public sealed partial class HostBridge
             managed ? launch?.Pid : null, launch?.StartedAtUtc, status?.EstablishedTunnels ?? 0,
             ExitVerified: cage?.State == CageState.Clear && !tripped,
             ChannelTrafficObserved: launch?.HasObservedTraffic(config.IsolateBridge, status) == true,
-            ProcessIdentityConfirmed: false);
+            ProcessIdentityConfirmed: false, LocalProxyAuthActive: status?.LocalProxyAuthActive == true);
     }
 
     private async Task<object> SaveChannelAsync(RelaySettings settings, ClientChannelConfig channel,
@@ -77,7 +77,7 @@ public sealed partial class HostBridge
     }
 
     private async Task<LaunchOutcome> LaunchAsync(AppInstallation app, LaunchMode mode, RelaySettings settings,
-        CancellationToken ct, string? workingDirectory)
+        CancellationToken ct, string? workingDirectory, bool localProxyAuth)
     {
         var channel = settings.ClientChannels.SingleOrDefault(x => SameKey(x.AppKey, app.AppKey));
         var lane = channel is { IsolateBridge: true } ? Pool.GetOrCreateLane(channel.AppKey) : null;
@@ -93,6 +93,6 @@ public sealed partial class HostBridge
         }
         var launch = new LaunchOrchestrator(lane?.Bridge ?? bridge, launcher ?? new ChildProcessLauncher(), secrets,
             lane?.Cage ?? pool?.GlobalCage ?? sentinel, tracker, routePrepared: lane != null, isolated: lane != null);
-        return await launch.StartAsync(app, mode, settings, ct, workingDirectory);
+        return await launch.StartAsync(app, mode, settings, ct, workingDirectory, localProxyAuth);
     }
 }

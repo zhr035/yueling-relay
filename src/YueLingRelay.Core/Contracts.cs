@@ -1,5 +1,16 @@
 namespace YueLingRelay.Core;
 
+// A launch receives a single-use capability, never the verifier or a serializable password.
+public interface ILocalProxyGrant : IDisposable
+{
+    string TakeProxyUrl(System.Net.IPEndPoint endpoint);
+}
+
+public interface IAuthenticatedListener
+{
+    Task<ILocalProxyGrant> StartAuthenticatedAsync(CancellationToken cancellationToken = default);
+}
+
 public interface IProxyBridge : IAsyncDisposable
 {
     bool IsBreakerTripped { get; }

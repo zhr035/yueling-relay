@@ -33,6 +33,7 @@ export type ErrorCode =
   | 'YL3021'
   | 'YL3022'
   | 'YL3023'
+  | 'YL3024'
   | 'YL4002'
   | 'YL4102'
   | 'YL4104'
@@ -137,6 +138,7 @@ export interface Status {
   totalConnections: number
   establishedTunnels: number
   currentGenerationEstablishedTunnels: number
+  localProxyAuthActive: boolean
   lastConnection: string | null
 }
 export interface Installation {
@@ -286,6 +288,7 @@ export type Channel = Pick<ChannelConfig, 'appKey' | 'displayName' | 'vendor' | 
     | 'oldGenerationTunnels'
     | 'totalConnections'
     | 'establishedTunnels'
+    | 'localProxyAuthActive'
     | 'bytesSent'
     | 'bytesReceived'
     | 'lastErrorCode'
@@ -722,7 +725,7 @@ export type Methods = WaveAMethods & {
   'legacy.preview': [undefined, Legacy[]]
   'legacy.import': [{ source: string }, Config]
   'launch.start': [{ mode: Mode; target?: string }, LaunchOutcome]
-  'launch.startCli': [{ mode: Mode; workingDirectory?: string; target?: string }, LaunchOutcome]
+  'launch.startCli': [{ mode: Mode; workingDirectory?: string; target?: string; localProxyAuth?: boolean }, LaunchOutcome]
   'launch.createShortcut': [undefined, boolean]
   'shell.openConfigDir': [undefined, boolean]
   'window.hideToTray': [undefined, boolean]

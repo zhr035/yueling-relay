@@ -1,4 +1,6 @@
+using System.Diagnostics;
 using System.Net;
+using System.Text.Json;
 using YueLingRelay.Core;
 
 namespace YueLingRelay.Platform.Windows;
@@ -11,8 +13,26 @@ public sealed class LaunchOrchestrator(IProxyBridge bridge, IProcessLauncher lau
 {
     private readonly ManagedProcessTracker processes = tracker ?? new();
 
+    // Run the tested npm entry with Node directly. No long-lived interactive shell inherits the URL.
+    internal static (string Node, string Script) GeminiRuntime(string shim)
+    {
+        var node = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "nodejs", "node.exe");
+        var package = Path.Combine(Path.GetDirectoryName(shim)!, "node_modules", "@google", "gemini-cli");
+        var script = Path.Combine(package, "bundle", "gemini.js");
+        var manifest = Path.Combine(package, "package.json");
+        if (!Path.GetFileName(shim).Equals("gemini.cmd", StringComparison.OrdinalIgnoreCase) ||
+            !LocalExecutable.Valid(node) || FileVersionInfo.GetVersionInfo(node).ProductVersion != "24.19.0" ||
+            !File.Exists(script) || !File.Exists(manifest) || new FileInfo(manifest).Length > 65536)
+            throw new ProxyException(ErrorCode.YL3024);
+        using var metadata = JsonDocument.Parse(File.ReadAllBytes(manifest));
+        if (!metadata.RootElement.TryGetProperty("name", out var name) || name.GetString() != "@google/gemini-cli" ||
+            !metadata.RootElement.TryGetProperty("version", out var version) || version.GetString() != "0.72.0")
+            throw new ProxyException(ErrorCode.YL3024);
+        return (node, script);
+    }
+
     public async Task<LaunchOutcome> StartAsync(AppInstallation app, LaunchMode mode, RelaySettings settings,
-        CancellationToken token, string? workingDirectory = null)
+        CancellationToken token, string? workingDirectory = null, bool localProxyAuth = false)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
         bool guarded = mode == LaunchMode.BridgeProxy && settings.CagePolicy.Enabled && settings.CagePolicy.FailClosedOnLaunch;
@@ -26,6 +46,10 @@ public sealed class LaunchOrchestrator(IProxyBridge bridge, IProcessLauncher lau
         if (!guarded && route.AuthType != ProxyAuthType.None && (!route.HasCredential || credentials == null || !await credentials.HasAsync(route.Id, ct)))
             throw new ProxyException(ErrorCode.YL3013, HandshakeStage.Auth);
         bool cli = app.IsCli;
+        if (localProxyAuth && (!isolated || app.Kind != InstallationKind.GeminiCli ||
+            mode is not (LaunchMode.BridgeProxy or LaunchMode.BridgeDirect) || bridge is not IAuthenticatedListener))
+            throw new ProxyException(ErrorCode.YL3024);
+        string? cliPath = cli ? app.Executable : null;
         string target = app.AliasPath ?? app.Executable;
         if (cli)
         {
@@ -44,7 +68,9 @@ public sealed class LaunchOrchestrator(IProxyBridge bridge, IProcessLauncher lau
             if (!Path.IsPathFullyQualified(workingDirectory) || workingDirectory.StartsWith(@"\\", StringComparison.Ordinal) ||
                 !Directory.Exists(workingDirectory))
                 throw new ArgumentException("Invalid working directory");
-            target = Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe");
+            if (localProxyAuth)
+                (target, cliPath) = await Task.Run(() => GeminiRuntime(app.Executable), ct);
+            else target = Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe");
         }
         else
         {
@@ -63,29 +89,43 @@ public sealed class LaunchOrchestrator(IProxyBridge bridge, IProcessLauncher lau
             }
         }
         IPEndPoint? endpoint = null;
+        ILocalProxyGrant? grant = null;
         if (mode is LaunchMode.BridgeDirect or LaunchMode.BridgeProxy)
         {
             if (!routePrepared && (settings.Rules.Length > 0 && !settings.CagePolicy.Enabled ||
                 settings.CagePolicy.Enabled && bridge.Status.EnabledRules != settings.Rules.Count(x => x.Enabled) ||
                 bridge.Status.ActiveProfileId != route.Id || bridge.Status.ActiveProtocol != route.Protocol))
                 await bridge.SwitchRouteAsync(mode == LaunchMode.BridgeProxy ? settings.Snapshot() : route.ToRoute(), SwitchMode.Graceful, ct);
-            await bridge.StartAsync(ct);
-            endpoint = IPEndPoint.Parse(bridge.Status.Address!);
+            if (localProxyAuth) grant = await ((IAuthenticatedListener)bridge).StartAuthenticatedAsync(ct);
+            else await bridge.StartAsync(ct);
         }
-        if (guarded)
+        DateTimeOffset started;
+        BridgeStatus before;
+        LaunchResult result;
+        try
         {
-            try
+            if (guarded)
             {
-                if (cage == null || !await cage.VerifyNowAsync(ct)) throw new ProxyException(ErrorCode.YL3021);
+                try
+                {
+                    if (cage == null || !await cage.VerifyNowAsync(ct)) throw new ProxyException(ErrorCode.YL3021);
+                }
+                catch (OperationCanceledException) when (!token.IsCancellationRequested) { throw new ProxyException(ErrorCode.YL3021); }
             }
-            catch (OperationCanceledException) when (!token.IsCancellationRequested) { throw new ProxyException(ErrorCode.YL3021); }
+            if (bridge.IsBreakerTripped || cage?.Status.State == CageState.Tripped) throw new ProxyException(ErrorCode.YL3020);
+            started = DateTimeOffset.UtcNow;
+            before = bridge.Status;
+            if (mode is LaunchMode.BridgeDirect or LaunchMode.BridgeProxy)
+            {
+                if (localProxyAuth != before.LocalProxyAuthActive) throw new ProxyException(ErrorCode.YL3024);
+                endpoint = IPEndPoint.Parse(before.Address!);
+            }
+            if (guarded && cage?.Status.State != CageState.Clear) throw new ProxyException(ErrorCode.YL3021);
+            result = await launcher.LaunchAsync(new(target, mode, endpoint, TimeSpan.FromSeconds(5),
+                WorkingDirectory: workingDirectory, CliPath: cliPath, ObserveStartup: !cli) { LocalProxyGrant = grant }, ct);
+            if (result.ExitCode != null) grant?.Dispose();
         }
-        if (bridge.IsBreakerTripped || cage?.Status.State == CageState.Tripped) throw new ProxyException(ErrorCode.YL3020);
-        var started = DateTimeOffset.UtcNow;
-        var before = bridge.Status;
-        if (guarded && cage?.Status.State != CageState.Clear) throw new ProxyException(ErrorCode.YL3021);
-        var result = await launcher.LaunchAsync(new(target, mode, endpoint, TimeSpan.FromSeconds(5),
-            WorkingDirectory: workingDirectory, CliPath: cli ? app.Executable : null, ObserveStartup: !cli), ct);
+        catch { grant?.Dispose(); throw; }
         var launch = processes.Record(app.AppKey, result, mode, started, endpoint?.ToString(), before.TotalConnections,
             bridge.Status.TotalConnections, cli, before.EstablishedTunnels, before.Generation, isolated);
         bool live = !launch.Exited, external = false;

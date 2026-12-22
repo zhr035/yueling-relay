@@ -34,16 +34,16 @@ public sealed partial class HostBridge(IProxyBridge bridge, IInstallationDiscove
         AllowDuplicateProperties = false, RespectNullableAnnotations = true,
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
     };
-    public AtomicSettingsStore Store { get; } = store ?? new();
+    public AtomicSettingsStore Store { get; } = store ?? new(root == null ? null : Path.Combine(root, "config"));
     private readonly LegacyUpstreamImporter importer = legacy ?? new();
     private readonly ICredentialStore secrets = credentials ?? new DpapiCredentialStore(
-        store == null ? null : Path.Combine(store.DirectoryPath, "secrets"));
+        Path.Combine(root ?? store?.DataRoot ?? AppDataRootResolver.DataRoot(), "secrets"));
     private readonly SemaphoreSlim operations = new(1, 1);
     private LegacyPreview[] previews = [];
     private string? picked;
     private IDesktopActions Desktop => desktop ?? throw new InvalidOperationException();
 
-    private string Root => root ?? Store.DirectoryPath;
+    private string Root => root ?? Store.DataRoot;
     private RedactingLogStore Logs => new(Path.Combine(Root, "logs"));
     private TransactionalEnvironmentRepairer Repairer => repairer ?? throw new NotSupportedException();
     private ProfileHealthTracker? Health => (bridge as LoopbackProxyBridge)?.Health;
@@ -86,7 +86,8 @@ public sealed partial class HostBridge(IProxyBridge bridge, IInstallationDiscove
     private sealed record ById(string Id);
     private sealed record ByPath(string Path);
     private sealed record Start(LaunchMode Mode, string? Target = null);
-    private sealed record Cli(LaunchMode Mode, string? WorkingDirectory = null, string? Target = null);
+    private sealed record Cli(LaunchMode Mode, string? WorkingDirectory = null, string? Target = null,
+        bool LocalProxyAuth = false);
     private sealed record BySource(string Source);
 
     private static string Fail(long? id, int code, ErrorCode error, string message) =>
@@ -289,13 +290,11 @@ public sealed partial class HostBridge(IProxyBridge bridge, IInstallationDiscove
             case "shell.openReportsDir":
                 Empty(p);
                 var folder = Path.Combine(Root, request.Method == "shell.openLogsDir" ? "logs" : "reports");
-                Directory.CreateDirectory(folder);
-                Desktop.OpenFolder(folder);
+                using (AppDataRootResolver.PinDirectory(folder)) Desktop.OpenFolder(folder);
                 return true;
             case "shell.openConfigDir":
                 Empty(p);
-                Directory.CreateDirectory(Store.DirectoryPath);
-                Desktop.OpenFolder(Store.DirectoryPath);
+                using (AppDataRootResolver.PinDirectory(Store.DirectoryPath)) Desktop.OpenFolder(Store.DirectoryPath);
                 return true;
         }
         var result = await Store.GetAsync(ct);
@@ -589,7 +588,8 @@ public sealed partial class HostBridge(IProxyBridge bridge, IInstallationDiscove
                     (target == null ? i.Vendor == AiVendor.Codex && (cli || i.PackageFamilyName != null) : target == (i.AppUserModelId ?? i.Executable)) &&
                     (cli ||
                         i.Capabilities.SupportsAliasLaunch || i.Capabilities.SupportsExeLaunch));
-                return await LaunchAsync(match ?? throw new FileNotFoundException(), mode, settings, ct, start?.WorkingDirectory);
+                return await LaunchAsync(match ?? throw new FileNotFoundException(), mode, settings, ct,
+                    start?.WorkingDirectory, start?.LocalProxyAuth == true);
             default: throw new MissingMethodException();
         }
     }

@@ -18,7 +18,7 @@ public sealed partial class HostBridge
     private sealed record DownloadUpdate(string? AssetKind = null);
     private UpdateInstallerService? updateService = installer;
     private UpdateInstallerService Installer => LazyInitializer.EnsureInitialized(ref updateService, () =>
-        new UpdateInstallerService(updates ?? new(), root ?? store?.DirectoryPath, onLaunched: onUpdateLaunched,
+        new UpdateInstallerService(updates ?? new(), Root, onLaunched: onUpdateLaunched,
             temporaryBridge: TemporaryBridgeAsync));
 
     private IPEndPoint? UpdateEndpoint() => IPEndPoint.TryParse(bridge.Status.Address ?? "", out var address)

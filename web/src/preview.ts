@@ -152,6 +152,7 @@ export function createPreview(initial: Config, fresh = false) {
       activeTunnels: rows.activeCount,
       totalConnections: rows.activeCount + rows.recent.length,
       establishedTunnels: established.length,
+      localProxyAuthActive: false,
       currentGenerationEstablishedTunnels: established.filter((r) => r.generation === gen(key)).length,
       lastConnection: null,
       lastErrorCode: null,
@@ -202,6 +203,7 @@ export function createPreview(initial: Config, fresh = false) {
         exitVerified: g.state === 'Clear',
         channelTrafficObserved,
         processIdentityConfirmed: false,
+        localProxyAuthActive: false,
         bytesSent: bridge.bytesSent,
         bytesReceived: bridge.bytesReceived,
         lastErrorCode: bridge.lastErrorCode,
@@ -332,6 +334,7 @@ export function createPreview(initial: Config, fresh = false) {
       switchMode: string
       path: string
       target?: string
+      localProxyAuth?: boolean
       mode: string
       token: string
       fileName: string
@@ -558,6 +561,7 @@ export function createPreview(initial: Config, fresh = false) {
         return { installations: apps(), cliConfigExists: true, legacyConfigExists: false }
       case 'launch.start':
       case 'launch.startCli': {
+        if (p.localProxyAuth) throw Error('YL3024')
         const app = apps().find((a) =>
           p.target
             ? (a.appUserModelId ?? a.executable) === p.target

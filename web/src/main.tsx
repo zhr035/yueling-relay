@@ -254,6 +254,10 @@ export function Console({ startConfig = initial }: { startConfig?: typeof initia
     ),
     YL3022: capacityError(t),
     YL3023: reason(t, 'ProbeUnavailable'),
+    YL3024: t(
+      '本地认证模式不匹配，未启动。请使用独立通道、桥接模式、Gemini CLI 0.72.0 和 Node 24.19.0。切换认证模式前请重启月玲。',
+      'Local authentication mismatch. Launch blocked. Use an isolated bridge, Gemini CLI 0.72.0 and Node 24.19.0. Restart Relay before changing authentication mode.',
+    ),
     YL1001: t(
       '请检查输入与规则引用。更改代理地址或协议后，请重新输入或清除凭据。',
       'Check fields and rule references. Re-enter or clear credentials after changing the endpoint.',
@@ -451,11 +455,11 @@ export function Console({ startConfig = initial }: { startConfig?: typeof initia
       say(t('已保存节点', 'Profile saved'))
     })
   }
-  function launch(cli: boolean, app?: Installation) {
+  function launch(cli: boolean, app?: Installation, localProxyAuth = false) {
     void run(async () => {
       const target = app?.appUserModelId ?? app?.executable
       const result = cli
-        ? await rpc('launch.startCli', { mode, workingDirectory: directory, target })
+        ? await rpc('launch.startCli', { mode, workingDirectory: directory, target, localProxyAuth })
         : await rpc('launch.start', { mode, target })
       if (result.alreadyRunning || result.externalInstanceDetected || result.singleInstanceReused) {
         warnLaunch(

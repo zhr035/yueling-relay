@@ -254,7 +254,7 @@ export function Matrix(props: Live & PanelProps) {
   )
 }
 type Workspace = Live &
-  PanelProps & { scan?: Scan; launch: (cli: boolean, app: Installation) => void; discover: () => Promise<void> }
+  PanelProps & { scan?: Scan; launch: (cli: boolean, app: Installation, localProxyAuth?: boolean) => void; discover: () => Promise<void> }
 export function Channels(props: Workspace) {
   return (
     <>
@@ -366,6 +366,11 @@ function Lane({
               : t('未观察到新隧道', 'No new tunnel observed')}
         </span>
         <span className="tag warn">
+          {c.localProxyAuthActive
+            ? t('已启用本地临时认证', 'Temporary local authentication enabled')
+            : t('本地认证未启用 · 同机进程可访问回环端口', 'Local authentication off · other local processes can reach the port')}
+        </span>
+        <span className="tag warn">
           {c.processIdentityConfirmed
             ? t('进程身份已证实', 'Process identity confirmed')
             : t('进程身份未证实', 'Process identity unconfirmed')}
@@ -474,6 +479,11 @@ function Lane({
         <button disabled={structural} onClick={() => save('ReconnectOld')}>
           {t('立即生效（重连旧连接）', 'Switch now (reconnect)')}
         </button>
+        {c.isolated && app?.kind === 'GeminiCli' && app.executable.toLowerCase().endsWith('.cmd') && (
+          <button disabled={c.cageState === 'Tripped'} onClick={() => launch(true, app, true)}>
+            {t('带临时认证启动 · 旧口令失效', 'Launch with temporary auth · revokes previous password')}
+          </button>
+        )}
         <button disabled={!ready || c.cageState === 'Tripped'} onClick={() => app && launch(app.isCli, app)}>
           <Rocket />
           {t('启动应用', 'Launch app')}

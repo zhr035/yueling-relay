@@ -20,8 +20,9 @@ public static class LocalExecutable
 
 public sealed class AtomicSettingsStore(string? directory = null)
 {
-    public string DirectoryPath { get; } = directory ?? Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "YueLingRelay", "config");
+    public string DirectoryPath { get; } = directory ?? Path.Combine(AppDataRootResolver.DataRoot(), "config");
+    public string DataRoot => Path.GetFileName(DirectoryPath) == "config"
+        ? Path.GetDirectoryName(Path.GetFullPath(DirectoryPath))! : DirectoryPath;
     private const string Active = "settings.json", Backup = "settings.json.bak";
     private const int MaxSettingsBytes = 8 * 1024 * 1024;
     private readonly SemaphoreSlim gate = new(1, 1);
@@ -76,7 +77,7 @@ public sealed class AtomicSettingsStore(string? directory = null)
         }
     }
 
-    private static void WriteAtomic(DirectoryLease parent, string target, Action<FileStream> write,
+    internal static void WriteAtomic(DirectoryLease parent, string target, Action<FileStream> write,
         Action? beforeRename = null)
     {
         string temp = $"{target}.{Guid.NewGuid():N}.tmp";

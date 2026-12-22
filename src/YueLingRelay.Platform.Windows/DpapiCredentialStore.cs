@@ -8,9 +8,8 @@ public sealed class DpapiCredentialStore(string? directory = null) : ICredential
 {
     private static readonly SemaphoreSlim Gate = new(1, 1);
     private static readonly byte[] Entropy = "YueLingRelay.credentials.v1"u8.ToArray();
-    private readonly string path = Path.Combine(directory ?? Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "YueLingRelay", "secrets"),
-        "credentials.dat");
+    private readonly string folder = directory ?? Path.Combine(AppDataRootResolver.DataRoot(), "secrets");
+    private const string Name = "credentials.dat";
 
     public Task<ProxyCredential?> GetAsync(string profileId, CancellationToken ct = default) =>
         AccessAsync(profileId, null, false, ct);
@@ -44,8 +43,13 @@ public sealed class DpapiCredentialStore(string? directory = null) : ICredential
 
     private Dictionary<string, ProxyCredential> Read()
     {
-        if (!File.Exists(path)) return [];
-        byte[] plain = ProtectedData.Unprotect(File.ReadAllBytes(path), Entropy, DataProtectionScope.CurrentUser);
+        if (!Directory.Exists(folder)) return [];
+        using var parent = VerifiedFilePath.OpenDirectoryLease(folder);
+        using var file = parent.OpenExisting(Name);
+        if (file == null) return [];
+        byte[] encrypted = new byte[file.Length];
+        file.ReadExactly(encrypted);
+        byte[] plain = ProtectedData.Unprotect(encrypted, Entropy, DataProtectionScope.CurrentUser);
         try { return JsonSerializer.Deserialize<Dictionary<string, ProxyCredential>>(plain) ?? throw new InvalidDataException(); }
         finally { CryptographicOperations.ZeroMemory(plain); }
     }
@@ -56,19 +60,7 @@ public sealed class DpapiCredentialStore(string? directory = null) : ICredential
         byte[] encrypted;
         try { encrypted = ProtectedData.Protect(plain, Entropy, DataProtectionScope.CurrentUser); }
         finally { CryptographicOperations.ZeroMemory(plain); }
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        var temp = $"{path}.{Guid.NewGuid():N}.tmp";
-        try
-        {
-            using (var file = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-            {
-                file.Write(encrypted);
-                file.Flush(true);
-            }
-            ct.ThrowIfCancellationRequested();
-            if (File.Exists(path)) File.Replace(temp, path, null);
-            else File.Move(temp, path);
-        }
-        finally { File.Delete(temp); }
+        using var parent = VerifiedFilePath.OpenDirectoryLease(folder, create: true);
+        AtomicSettingsStore.WriteAtomic(parent, Name, file => file.Write(encrypted), ct.ThrowIfCancellationRequested);
     }
 }

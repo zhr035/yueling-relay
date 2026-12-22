@@ -68,4 +68,5 @@ public sealed record AppChannelStatus(string AppKey, string DisplayName, AiVendo
     ErrorCode? LastErrorCode, ProtectionLevel Protection, ProtectionReason ProtectionReason, CageState CageState,
     CageTripReason TripReason, EgressIdentity? LastCheck, bool ManagedRunning, bool ExternalInstanceDetected,
     int? ManagedPid, DateTimeOffset? LastLaunchedAtUtc, long EstablishedTunnels = 0,
-    bool ExitVerified = false, bool ChannelTrafficObserved = false, bool ProcessIdentityConfirmed = false);
+    bool ExitVerified = false, bool ChannelTrafficObserved = false, bool ProcessIdentityConfirmed = false,
+    bool LocalProxyAuthActive = false);
