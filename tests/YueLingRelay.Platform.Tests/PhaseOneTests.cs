@@ -174,7 +174,7 @@ public sealed class PhaseOneTests : IDisposable
     {
         await using var bridge = new LoopbackProxyBridge();
         var orchestrator = new LaunchOrchestrator(bridge, new Probe());
-        await Assert.ThrowsAsync<NotSupportedException>(() => orchestrator.StartAsync(
+        await Assert.ThrowsAsync<FileNotFoundException>(() => orchestrator.StartAsync(
             new(InstallationKind.Custom, "missing", new(false, true)), LaunchMode.BridgeProxy,
             RelaySettings.Default with { ActiveProfileId = "local", Profiles = [Profile.Direct, Node] }, default));
         Assert.Null(bridge.Status.Address);

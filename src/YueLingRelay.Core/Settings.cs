@@ -7,8 +7,13 @@ public sealed record UiPreferences(Theme Theme, string Language, PersonaMode Per
     public static UiPreferences Default => new(Theme.Dark, "zh-CN", PersonaMode.Guardian, true);
 }
 
-public sealed record Profile(string Id, string Name, ProxyProtocol Protocol, string Host, int Port, string Notes)
+public sealed record Profile(string Id, string Name, ProxyProtocol Protocol, string Host, int Port, string Notes,
+    ProxyAuthType AuthType = ProxyAuthType.None, DnsMode DnsMode = DnsMode.Remote,
+    bool HasCredential = false, string? UsernameHint = null)
 {
+    public RouteSnapshot ToRoute() => new(Protocol == ProxyProtocol.Direct ? new(Protocol) : new(Protocol, Host, Port),
+        ProfileId: Id, ProfileName: Name, AuthType: AuthType, DnsMode: DnsMode);
+
     public static Profile Direct => new("direct", "Direct", ProxyProtocol.Direct, "", 0, "");
 
     public void Validate()
@@ -18,6 +23,9 @@ public sealed record Profile(string Id, string Name, ProxyProtocol Protocol, str
             !Id.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_') ||
             string.IsNullOrWhiteSpace(Name) || Name.Length > 96 || Notes is not { Length: <= 512 } ||
             Host is not { Length: > 0 and <= 253 } || Host.Contains('@') || Protocol == ProxyProtocol.Direct ||
+            !Enum.IsDefined(DnsMode) || !Enum.IsDefined(AuthType) ||
+            AuthType != ProxyAuthType.None && AuthType != (Protocol == ProxyProtocol.Socks5 ?
+                ProxyAuthType.UsernamePassword : ProxyAuthType.Basic) ||
             Name.Contains('@') || Notes.Contains('@'))
             throw new ArgumentException("Invalid profile");
         _ = new ProxyProfile(Protocol, Host, Port);

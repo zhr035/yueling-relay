@@ -1,4 +1,6 @@
 using System.IO;
+using System.Net;
+using YueLingRelay.ProxyEngine;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -16,7 +18,8 @@ public interface IDesktopActions
 }
 
 public sealed class HostBridge(IProxyBridge bridge, IInstallationDiscovery discovery, IEnvironmentInspector inspector,
-    AtomicSettingsStore? store = null, IDesktopActions? desktop = null, LegacyUpstreamImporter? legacy = null)
+    AtomicSettingsStore? store = null, IDesktopActions? desktop = null, LegacyUpstreamImporter? legacy = null,
+    ICredentialStore? credentials = null, UpstreamHandshakeTester? tester = null)
 {
     private static readonly JsonSerializerOptions Json = new()
     {
@@ -27,13 +30,23 @@ public sealed class HostBridge(IProxyBridge bridge, IInstallationDiscovery disco
     };
     public AtomicSettingsStore Store { get; } = store ?? new();
     private readonly LegacyUpstreamImporter importer = legacy ?? new();
-    private readonly LaunchOrchestrator launch = new(bridge, new ChildProcessLauncher());
+    private readonly ICredentialStore secrets = credentials ?? new DpapiCredentialStore(
+        store == null ? null : Path.Combine(store.DirectoryPath, "secrets"));
     private readonly SemaphoreSlim operations = new(1, 1);
     private LegacyPreview[] previews = [];
     private string? picked;
     private IDesktopActions Desktop => desktop ?? throw new InvalidOperationException();
 
     private sealed record Toggle(bool Enabled);
+    private sealed record Activate(string Id, SwitchMode SwitchMode = SwitchMode.Graceful);
+    private sealed record ConnectionId(long Id);
+    private sealed record SaveProfile(string Id, string Name, ProxyProtocol Protocol, string Host, int Port, string Notes,
+        ProxyAuthType AuthType = ProxyAuthType.None, DnsMode DnsMode = DnsMode.Remote, string? Username = null,
+        string? Password = null, bool ClearCredential = false)
+    {
+        public override string ToString() => "[profile input]";
+    }
+
     private sealed record ById(string Id);
     private sealed record ByPath(string Path);
     private sealed record Start(LaunchMode Mode, string? Target = null);
@@ -58,7 +71,9 @@ public sealed class HostBridge(IProxyBridge bridge, IInstallationDiscovery disco
             deadline.CancelAfter(TimeSpan.FromSeconds(request.Method == "discovery.pickExecutable" ? 180 : 15));
             var ct = deadline.Token;
             object value;
-            if (request.Method == "bridge.status")
+            if (request.Method is "bridge.connections" or "profiles.testHandshake" or "bridge.closeConnection" or "bridge.reconnectOld")
+                value = await ExecuteAsync(request, ct);
+            else if (request.Method == "bridge.status")
             {
                 Empty(request.Params);
                 value = bridge.Status;
@@ -80,6 +95,7 @@ public sealed class HostBridge(IProxyBridge bridge, IInstallationDiscovery disco
             System.Diagnostics.Trace.TraceError("RPC failure: {0}", ex.GetType().Name);
             var error = ex switch
             {
+                ProxyException proxy => proxy.Code,
                 TimeoutException or OperationCanceledException => ErrorCode.YL3004,
                 NotSupportedException => ErrorCode.YL3002,
                 FileNotFoundException => ErrorCode.YL3003,
@@ -119,6 +135,13 @@ public sealed class HostBridge(IProxyBridge bridge, IInstallationDiscovery disco
         Task<SettingsResult> Change(Func<RelaySettings, RelaySettings> change) => Store.UpdateAsync(change, ct);
         switch (request.Method)
         {
+            case "bridge.connections": Empty(p); return bridge.GetConnectionsSnapshot();
+            case "bridge.reconnectOld":
+                Empty(p);
+                return new { closed = await bridge.CloseOldConnectionsAsync(ct), bridge = bridge.Status };
+            case "bridge.closeConnection":
+                var connection = Args<ConnectionId>("id");
+                return new { closed = await bridge.CloseConnectionAsync(connection.Id, ct), bridge = bridge.Status };
             case "bridge.toggle":
                 if (Args<Toggle>("enabled").Enabled) await bridge.StartAsync(ct);
                 else await bridge.StopAsync(ct);
@@ -148,17 +171,28 @@ public sealed class HostBridge(IProxyBridge bridge, IInstallationDiscovery disco
                 return await Change(s => s with { UiPreferences = ui });
             case "profiles.list": Empty(p); return settings.Profiles;
             case "profiles.save":
-                var item = Args<Profile>("id", "name", "protocol", "host", "port", "notes");
-                if (item.Id == "direct") throw new JsonException();
-                return await Change(s => s with { Profiles = [.. s.Profiles.Where(o => o.Id != item.Id), item] });
+                return await SaveAsync(Args<SaveProfile>("id", "name", "protocol", "host", "port", "notes"), settings, ct);
             case "profiles.delete":
                 var remove = Find();
                 if (remove.Id == "direct") throw new JsonException();
-                return await Change(s => s with { Profiles = [.. s.Profiles.Where(o => o != remove)],
-                    ActiveProfileId = s.ActiveProfileId == remove.Id ? "direct" : s.ActiveProfileId });
+                var deleted = await PersistAsync(settings with { Profiles = [.. settings.Profiles.Where(o => o != remove)],
+                    ActiveProfileId = settings.ActiveProfileId == remove.Id ? "direct" : settings.ActiveProfileId },
+                    remove.Id, null, ct);
+                if (settings.ActiveProfileId == remove.Id)
+                    await bridge.SwitchRouteAsync(Profile.Direct.ToRoute(), SwitchMode.Graceful);
+                return deleted;
             case "profiles.activate":
-                var active = Find();
-                return await Change(s => s with { ActiveProfileId = active.Id });
+                var activation = Args<Activate>("id");
+                var active = settings.Profiles.SingleOrDefault(x => x.Id == activation.Id) ?? throw new JsonException();
+                if (!Enum.IsDefined(activation.SwitchMode)) throw new JsonException();
+                var config = await Change(s => s with { ActiveProfileId = active.Id });
+                var switched = await bridge.SwitchRouteAsync(active.ToRoute(), activation.SwitchMode);
+                return new { config, switchResult = switched, bridge = bridge.Status };
+            case "profiles.testHandshake":
+                var profile = Find();
+                if (profile.Protocol == ProxyProtocol.Direct) throw new JsonException();
+                var probe = tester ?? new UpstreamHandshakeTester(new CompositeUpstreamConnector(secrets));
+                return await probe.TestAsync(profile, IPEndPoint.TryParse(bridge.Status.Address ?? "", out var local) ? local : null, ct);
             case "profiles.testTcp":
                 var test = Find();
                 if (test.Protocol == ProxyProtocol.Direct) throw new JsonException();
@@ -193,7 +227,7 @@ public sealed class HostBridge(IProxyBridge bridge, IInstallationDiscovery disco
                 var start = cli ? Args<Cli>("mode") : null;
                 var app = cli ? null : Args<Start>("mode");
                 var mode = start?.Mode ?? app!.Mode;
-                if (mode == LaunchMode.BridgeProxy && settings.ActiveProfileId != "direct") throw new NotSupportedException();
+                var launch = new LaunchOrchestrator(bridge, new ChildProcessLauncher(), secrets);
                 var target = start?.Target ?? app?.Target;
                 var installs = (await ScanAsync(settings, ct)).Installations;
                 var match = installs.FirstOrDefault(i => (i.Kind == InstallationKind.CodexCli) == cli &&
@@ -202,6 +236,55 @@ public sealed class HostBridge(IProxyBridge bridge, IInstallationDiscovery disco
                         i.Capabilities.SupportsAliasLaunch || i.Capabilities.SupportsExeLaunch));
                 return await launch.StartAsync(match ?? throw new FileNotFoundException(), mode, settings, ct, start?.WorkingDirectory);
             default: throw new MissingMethodException();
+        }
+    }
+
+    private async Task<SettingsResult> SaveAsync(SaveProfile input, RelaySettings settings, CancellationToken ct)
+    {
+        if (input.Id == "direct") throw new JsonException();
+        var item = new Profile(input.Id, input.Name, input.Protocol, input.Host, input.Port, input.Notes,
+            input.AuthType, input.DnsMode);
+        item.Validate();
+        ProxyCredential? value = null;
+        if (!input.ClearCredential && item.AuthType != ProxyAuthType.None)
+        {
+            var endpoint = item.ToRoute().Profile;
+            if (!string.IsNullOrEmpty(input.Username) || !string.IsNullOrEmpty(input.Password))
+            {
+                if (string.IsNullOrEmpty(input.Username) || string.IsNullOrEmpty(input.Password) ||
+                    (item.AuthType == ProxyAuthType.Basic && input.Username.Contains(':')) ||
+                    (item.AuthType == ProxyAuthType.UsernamePassword &&
+                        (Encoding.UTF8.GetByteCount(input.Username) > 255 || Encoding.UTF8.GetByteCount(input.Password) > 255)))
+                    throw new JsonException();
+                value = new(input.Username, input.Password) { Endpoint = endpoint };
+            }
+            else if (settings.Profiles.Any(p => p.Id == item.Id && p.HasCredential))
+            {
+                value = await secrets.GetAsync(item.Id, ct);
+                if (value != null && value.Endpoint != endpoint) throw new JsonException();
+            }
+        }
+        item = item with { HasCredential = value != null };
+        var result = await PersistAsync(settings with { Profiles = [.. settings.Profiles.Where(o => o.Id != item.Id), item] },
+            item.Id, value, ct);
+        if (settings.ActiveProfileId == item.Id)
+            await bridge.SwitchRouteAsync(item.ToRoute(), SwitchMode.Graceful);
+        return result;
+    }
+
+    private async Task<SettingsResult> PersistAsync(RelaySettings settings, string id, ProxyCredential? value, CancellationToken ct)
+    {
+        settings.Validate();
+        var previous = await secrets.GetAsync(id, ct);
+        if (previous == value) return await Store.UpdateAsync(_ => settings, ct);
+        Task Set(ProxyCredential? credential, CancellationToken token) => credential == null
+            ? secrets.DeleteAsync(id, token) : secrets.SaveAsync(id, credential, token);
+        await Set(value, ct);
+        try { return await Store.UpdateAsync(_ => settings, ct); }
+        catch
+        {
+            await Set(previous, CancellationToken.None);
+            throw;
         }
     }
 }

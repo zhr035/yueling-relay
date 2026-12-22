@@ -8,7 +8,7 @@ public enum ProxyProtocol { Direct, Http, Https, Socks5 }
 public enum RouteMode { Direct, Proxy }
 public enum InstallationKind { MsixStore, MsixOffline, Portable, StandaloneExe, CodexCli, Custom }
 public enum LaunchMode { FollowDefault, CleanLaunch, BridgeDirect, BridgeProxy }
-public enum BindingState { Unbound, Starting, Bound, Failed }
+public enum BindingState { Unbound, Listening, Bound, Degraded, Failed }
 public enum ErrorCode
 {
     YL1001 = 1001, // Invalid request
@@ -19,6 +19,12 @@ public enum ErrorCode
     YL3002 = 3002, // Unsupported upstream
     YL3003 = 3003, // Missing installation
     YL3004 = 3004, // Timeout
+    YL3010 = 3010, // HTTP authentication
+    YL3011 = 3011, // SOCKS authentication
+    YL3012 = 3012, // Upstream transport or protocol
+    YL3013 = 3013, // Missing credentials
+    YL3014 = 3014, // TLS validation
+    YL3015 = 3015, // Recursive route
     YL3999 = 3999  // Unexpected host failure
 }
 
@@ -38,7 +44,8 @@ public sealed record ProxyProfile
     }
 }
 
-public sealed record RouteSnapshot(ProxyProfile Profile)
+public sealed record RouteSnapshot(ProxyProfile Profile, long Generation = 0, string ProfileId = "direct",
+    string ProfileName = "Direct", ProxyAuthType AuthType = ProxyAuthType.None, DnsMode DnsMode = DnsMode.Remote)
 {
     public ProxyProfile Profile { get; } = Profile ?? throw new ArgumentNullException(nameof(Profile));
     public RouteMode Mode => Profile.Protocol == ProxyProtocol.Direct ? RouteMode.Direct : RouteMode.Proxy;
@@ -57,7 +64,9 @@ public sealed record AppInstallation(InstallationKind Kind, string Executable, L
     string? Version = null, string? PackageFamilyName = null, string? AppUserModelId = null,
     string? ExecutionAlias = null, string? AliasPath = null);
 public sealed record DiscoveryResult(IReadOnlyList<AppInstallation> Installations, bool CliConfigExists, bool LegacyConfigExists);
-public sealed record BridgeStatus(string? Address, int ActiveTunnels, long TotalConnections, string? LastConnection);
+public sealed record BridgeStatus(string? Address, int ActiveTunnels, long TotalConnections, string? LastConnection,
+    long Generation, string ActiveProfileId, string ActiveProfileName, ProxyProtocol ActiveProtocol,
+    int OldGenerationTunnels, long BytesSent, long BytesReceived, BindingState BindingState, ErrorCode? LastErrorCode);
 public sealed record ProxyKeyState(string Key, bool Present, string? Hash);
 public sealed record EnvironmentSnapshot(ProxyKeyState[] Process, ProxyKeyState[] User, int HkcuWrites = 0);
 public sealed record LaunchRequest(string Executable, LaunchMode Mode, IPEndPoint? Bridge, TimeSpan Timeout,

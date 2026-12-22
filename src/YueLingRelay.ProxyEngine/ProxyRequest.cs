@@ -5,11 +5,18 @@ using System.Text;
 
 namespace YueLingRelay.ProxyEngine;
 
-internal sealed record ProxyRequest(string Host, int Port, byte[]? OriginHeader, long Length, ReadOnlyMemory<byte> Prefix)
+internal sealed record ProxyRequest(string Host, int Port, byte[]? OriginHeader, long Length, ReadOnlyMemory<byte> Prefix, byte[]? AbsoluteHeader = null)
 {
     private const int Limit = 16 * 1024;
 
     public static async Task<ProxyRequest> ReadAsync(Stream stream, CancellationToken token)
+    {
+        var (header, prefix) = await ReadHeaderAsync(stream, token);
+        return Parse(Encoding.Latin1.GetString(header.Span[..^4]), prefix);
+    }
+
+    internal static async Task<(ReadOnlyMemory<byte> Header, ReadOnlyMemory<byte> Prefix)> ReadHeaderAsync(
+        Stream stream, CancellationToken token)
     {
         byte[] buffer = new byte[Limit];
         int used = 0;
@@ -22,7 +29,7 @@ internal sealed record ProxyRequest(string Host, int Port, byte[]? OriginHeader,
             int index = buffer.AsSpan(start, used - start).IndexOf("\r\n\r\n"u8);
             if (index < 0) continue;
             int end = start + index;
-            return Parse(Encoding.Latin1.GetString(buffer, 0, end), buffer.AsMemory(end + 4, used - end - 4));
+            return (buffer.AsMemory(0, end + 4), buffer.AsMemory(end + 4, used - end - 4));
         }
         throw new InvalidDataException("Header too large");
     }
@@ -37,6 +44,10 @@ internal sealed record ProxyRequest(string Host, int Port, byte[]? OriginHeader,
 
         long? length = null;
         bool seenHost = false;
+        var hop = lines.Skip(1).Where(line => line.StartsWith("Connection:", StringComparison.OrdinalIgnoreCase)
+            || line.StartsWith("Proxy-Connection:", StringComparison.OrdinalIgnoreCase))
+            .SelectMany(line => line[(line.IndexOf(':') + 1)..].Split(',', StringSplitOptions.TrimEntries))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
         var retained = new StringBuilder();
         foreach (string line in lines.Skip(1))
         {
@@ -60,13 +71,14 @@ internal sealed record ProxyRequest(string Host, int Port, byte[]? OriginHeader,
                     break;
                 case "connection":
                 case "proxy-connection":
+                case "proxy-authenticate":
                 case "proxy-authorization":
                 case "keep-alive":
                 case "trailer":
                 case "te":
                     break;
                 default:
-                    retained.Append(line).Append("\r\n");
+                    if (!hop.Contains(line[..separator])) retained.Append(line).Append("\r\n");
                     break;
             }
         }
@@ -94,8 +106,9 @@ internal sealed record ProxyRequest(string Host, int Port, byte[]? OriginHeader,
 
         string origin = $"{parts[0]} {uri.PathAndQuery} HTTP/1.1\r\nHost: {uri.Authority}\r\n{retained}";
         if (length.HasValue) origin += $"Content-Length: {length}\r\n";
+        string absolute = $"{parts[0]} {uri.AbsoluteUri}" + origin[origin.IndexOf(" HTTP/1.1", StringComparison.Ordinal)..];
         return new(uri.IdnHost, uri.Port, Encoding.Latin1.GetBytes(origin + "Connection: close\r\n\r\n"),
-            length ?? 0, prefix);
+            length ?? 0, prefix, Encoding.Latin1.GetBytes(absolute));
     }
 
     private static bool Token(string s) => s.Length != 0 &&

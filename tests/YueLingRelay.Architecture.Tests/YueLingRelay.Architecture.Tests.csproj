@@ -6,6 +6,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/YueLingRelay.Core/YueLingRelay.Core.csproj" />
+    <ProjectReference Include="../../src/YueLingRelay.ProxyEngine/YueLingRelay.ProxyEngine.csproj" />
     <Using Include="Xunit" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" />
     <PackageReference Include="xunit" />

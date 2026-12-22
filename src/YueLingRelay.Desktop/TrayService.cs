@@ -10,10 +10,10 @@ internal sealed class TrayService : IDisposable
     private readonly NotifyIcon notify = new();
     private readonly ContextMenuStrip menu = new();
 
-    public TrayService(Action restore, Action exit, Func<BridgeStatus> status, Func<bool> english,
+    public TrayService(Action restore, Action exit, Func<BridgeStatus> status, Func<RelaySettings> settings,
         Func<string, Task<string>> send)
     {
-        string T(string zh, string en) => english() ? en : zh;
+        string T(string zh, string en) => settings().UiPreferences.Language == "en-US" ? en : zh;
         async void Run(string method, object parameters)
         {
             try
@@ -23,6 +23,13 @@ internal sealed class TrayService : IDisposable
                 var root = response.RootElement;
                 if (root.TryGetProperty("error", out var error))
                     notify.ShowBalloonTip(5000, "YueLing Relay", T("操作失败 ", "Operation failed ") + error.GetProperty("data"), ToolTipIcon.Error);
+                else if (method == "profiles.activate")
+                {
+                    var result = root.GetProperty("result");
+                    var name = result.GetProperty("bridge").GetProperty("activeProfileName");
+                    var count = result.GetProperty("switchResult").GetProperty("remainingOldConnections");
+                    notify.ShowBalloonTip(3000, "YueLing Relay", $"{name} · {T("旧连接", "Old tunnels")} {count}", ToolTipIcon.Info);
+                }
                 else if (root.GetProperty("result").TryGetProperty("alreadyRunning", out var running) && running.GetBoolean())
                     notify.ShowBalloonTip(5000, "YueLing Relay", T("应用已运行，可能复用原环境。请保存工作后手动关闭旧窗口。",
                         "Already running. Save work and close the previous window to apply a new environment."), ToolTipIcon.Info);
@@ -38,18 +45,33 @@ internal sealed class TrayService : IDisposable
         var open = menu.Items.Add("", null, (_, _) => restore());
         var toggle = menu.Items.Add("", null, (_, _) => Run("bridge.toggle", new { enabled = status().Address == null }));
         menu.Items.Add(new ToolStripSeparator());
-        var app = menu.Items.Add("", null, (_, _) => Run("launch.start", new { mode = "BridgeDirect" }));
-        var cli = menu.Items.Add("", null, (_, _) => Run("launch.startCli", new { mode = "BridgeDirect" }));
+        var nodes = new ToolStripMenuItem();
+        menu.Items.Add(nodes);
+        var reconnect = menu.Items.Add("", null, (_, _) => Run("bridge.reconnectOld", new { }));
+        string Mode() => settings().ActiveProfileId == "direct" ? "BridgeDirect" : "BridgeProxy";
+        var app = menu.Items.Add("", null, (_, _) => Run("launch.start", new { mode = Mode() }));
+        var cli = menu.Items.Add("", null, (_, _) => Run("launch.startCli", new { mode = Mode() }));
         menu.Items.Add(new ToolStripSeparator());
         var quit = menu.Items.Add("", null, (_, _) => exit());
         menu.Opening += (_, _) =>
         {
             var current = status();
-            state.Text = current.Address == null ? T("代理桥已停止", "Bridge stopped") : $"{current.Address} · {current.ActiveTunnels}";
+            state.Text = $"{current.Address ?? T("代理桥已停止", "Bridge stopped")} · {current.ActiveProfileName} · {current.ActiveTunnels}";
+            nodes.Text = T("切换代理节点", "Switch profile");
+            while (nodes.DropDownItems.Count > 0) nodes.DropDownItems[0].Dispose();
+            var config = settings();
+            foreach (var profile in config.Profiles)
+            {
+                var item = new ToolStripMenuItem(profile.Name.Replace("&", "&&")) { Checked = config.ActiveProfileId == profile.Id };
+                item.Click += (_, _) => Run("profiles.activate", new { id = profile.Id });
+                nodes.DropDownItems.Add(item);
+            }
+            reconnect.Text = T("重连旧连接", "Reconnect old tunnels");
+            reconnect.Enabled = current.OldGenerationTunnels > 0;
             open.Text = T("打开月玲灵枢", "Open YueLing Relay");
             toggle.Text = current.Address == null ? T("启动本地代理桥", "Start bridge") : T("停止本地代理桥", "Stop bridge");
-            app.Text = T("启动 Codex Desktop · 桥接直连", "Start Codex Desktop · Direct bridge");
-            cli.Text = T("启动 Codex CLI · 桥接直连", "Start Codex CLI · Direct bridge");
+            app.Text = T("启动 Codex Desktop", "Start Codex Desktop");
+            cli.Text = T("启动 Codex CLI", "Start Codex CLI");
             quit.Text = T("彻底退出", "Exit");
         };
         notify.ContextMenuStrip = menu;

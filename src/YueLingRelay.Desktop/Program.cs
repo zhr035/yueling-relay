@@ -3,6 +3,7 @@ using System.Windows;
 using System.Windows.Media;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.Wpf;
+using YueLingRelay.Core;
 using YueLingRelay.Platform.Windows;
 using YueLingRelay.ProxyEngine;
 
@@ -13,8 +14,9 @@ internal static class Program
     [STAThread]
     public static void Main(string[] args)
     {
-        using var activate = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\YueLingRelay.Desktop.Activate");
-        using var single = new Mutex(true, @"Local\YueLingRelay.Desktop.SingleInstance", out bool first);
+        var instance = @"Local\YueLingRelay.Desktop" + (args.Contains("--isolated") ? ".Isolated" : "");
+        using var activate = new EventWaitHandle(false, EventResetMode.AutoReset, instance + ".Activate");
+        using var single = new Mutex(true, instance + ".SingleInstance", out bool first);
         if (!first) { activate.Set(); return; }
         var app = new Application();
         var window = new RelayWindow(args);
@@ -29,13 +31,15 @@ public sealed class RelayWindow : Window, IDesktopActions
 {
     private const string Host = "app.yuelingrelay.local";
     private readonly WebView2 view = new() { DefaultBackgroundColor = System.Drawing.Color.FromArgb(11, 9, 23) };
-    private readonly LoopbackProxyBridge proxy = new();
+    private readonly LoopbackProxyBridge proxy;
+    private readonly string dataRoot;
+    private readonly RouteSnapshotStore routes = new();
     private readonly CancellationTokenSource closing = new();
     private readonly HostBridge rpc;
     private readonly Uri page = new($"https://{Host}/index.html");
     private bool drained;
     private bool exiting;
-    private readonly TrayService tray;
+    private TrayService? tray;
     private readonly HashSet<Task> pending = [];
 
     public void Restore()
@@ -84,10 +88,14 @@ public sealed class RelayWindow : Window, IDesktopActions
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         Background = new SolidColorBrush(Color.FromRgb(11, 9, 23));
         Content = view;
-        rpc = new(proxy, new InstallationDiscovery(), new WindowsEnvironmentInspector(), desktop: this);
+        dataRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "YueLingRelay");
+        if (args.Contains("--isolated")) dataRoot = Path.Combine(dataRoot, "Isolated");
+        var credentials = new DpapiCredentialStore(Path.Combine(dataRoot, "secrets"));
+        var connector = new CompositeUpstreamConnector(credentials);
+        proxy = new(routes, connector);
+        rpc = new(proxy, new InstallationDiscovery(), new WindowsEnvironmentInspector(), new AtomicSettingsStore(Path.Combine(dataRoot, "config")),
+            this, credentials: credentials, tester: new UpstreamHandshakeTester(connector));
         Icon = System.Windows.Media.Imaging.BitmapFrame.Create(new Uri(Shortcut.IconPath));
-        tray = new TrayService(Restore, () => { exiting = true; Close(); }, () => proxy.Status,
-            () => rpc.Store.Current.UiPreferences.Language == "en-US", SendAsync);
 #if DEBUG
         int dev = Array.IndexOf(args, "--dev-url");
         if (dev >= 0 && dev + 1 < args.Length && Uri.TryCreate(args[dev + 1], UriKind.Absolute, out var url)
@@ -105,14 +113,20 @@ public sealed class RelayWindow : Window, IDesktopActions
     {
         try
         {
-            var data = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "YueLingRelay", "WebView2");
+            var settings = (await rpc.Store.GetAsync(closing.Token)).Settings;
+            if (closing.IsCancellationRequested) return;
+            routes.Exchange(settings.Profiles.Single(x => x.Id == settings.ActiveProfileId).ToRoute() with { Generation = 1 });
+            tray = new TrayService(Restore, () => { exiting = true; Close(); }, () => proxy.Status,
+                () => rpc.Store.Current, SendAsync);
+            var data = Path.Combine(dataRoot, "WebView2");
             var environment = await CoreWebView2Environment.CreateAsync(userDataFolder: data);
             if (closing.IsCancellationRequested) return;
             await view.EnsureCoreWebView2Async(environment);
             if (closing.IsCancellationRequested) return;
             var core = view.CoreWebView2;
             core.Settings.AreHostObjectsAllowed = false;
+            core.Settings.IsPasswordAutosaveEnabled = false;
+            core.Settings.IsGeneralAutofillEnabled = false;
 #if !DEBUG
             core.Settings.AreDevToolsEnabled = false;
             core.Settings.AreDefaultContextMenusEnabled = false;
@@ -155,7 +169,7 @@ public sealed class RelayWindow : Window, IDesktopActions
             rpc.Store.Current.UiPreferences.Language == "en-US" ? "Disconnect active tunnels and exit?" : "退出将断开活跃连接，确定退出吗？",
             Title, MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
         { exiting = false; return; }
-        tray.Dispose();
+        tray?.Dispose();
         closing.Cancel();
         await Task.Yield();
         try { await Task.WhenAll(pending.ToArray()); }

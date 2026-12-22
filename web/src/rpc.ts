@@ -1,4 +1,23 @@
+export type Connection = {
+  id: number; generation: number; profileId: string; profileName: string; method: string
+  targetHost: string; targetPort: number; startedAtUtc: string; endedAtUtc?: string
+  bytesSent: number; bytesReceived: number; state: 'Active' | 'Failed' | 'Closed'; errorCode?: string
+}
+export type Connections = {
+  active: Connection[]; recent: Connection[]; currentGeneration: number; activeCount: number
+  oldGenerationCount: number; totalBytesSent: number; totalBytesReceived: number
+}
+export type Handshake = { success: boolean; latencyMs: number; stage: string; errorCode?: string; detail: string }
 export interface Status {
+  generation: number
+  activeProfileId: string
+  activeProfileName: string
+  activeProtocol: Profile['protocol']
+  bindingState: 'Unbound' | 'Listening' | 'Bound' | 'Degraded' | 'Failed'
+  oldGenerationTunnels: number
+  bytesSent: number
+  bytesReceived: number
+  lastErrorCode?: string
   address: string | null
   activeTunnels: number
   totalConnections: number
@@ -43,7 +62,12 @@ export type Profile = {
   host: string
   port: number
   notes: string
+  authType?: 'None' | 'Basic' | 'UsernamePassword'
+  dnsMode?: 'Remote' | 'Local'
+  hasCredential?: boolean
+  usernameHint?: string
 }
+export type Draft = Profile & { username?: string; password?: string; clearCredential?: boolean }
 export type Config = {
   settings: { activeProfileId: string; uiPreferences: Prefs; profiles: Profile[]; customInstallations: string[] }
   warning?: { code: string; quarantinePath: string; restoredBackup: boolean }
@@ -77,9 +101,14 @@ type Methods = {
   'settings.get': [undefined, Config]
   'settings.update': [Prefs, Config]
   'profiles.list': [undefined, Profile[]]
-  'profiles.save': [Profile, Config]
+  'profiles.save': [Draft, Config]
   'profiles.delete': [{ id: string }, Config]
-  'profiles.activate': [{ id: string }, Config]
+  'profiles.activate': [{ id: string; switchMode: 'Graceful' | 'ReconnectOld' },
+    { config: Config; bridge: Status; switchResult: { generation: number; remainingOldConnections: number; closedOldConnections: number } }]
+  'profiles.testHandshake': [{ id: string }, Handshake]
+  'bridge.connections': [undefined, Connections]
+  'bridge.reconnectOld': [undefined, { bridge: Status; closed: number }]
+  'bridge.closeConnection': [{ id: number }, { bridge: Status; closed: boolean }]
   'profiles.testTcp': [{ id: string }, { latencyMs: number }]
   'profiles.scanLocal': [undefined, Candidate[]]
   'legacy.preview': [undefined, Legacy[]]
@@ -114,7 +143,8 @@ const keys = ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY'].map((key) =>
   present: false,
   hash: null,
 }))
-const mock: Status = { address: null, activeTunnels: 0, totalConnections: 0, lastConnection: null }
+const mock: Status = { generation: 1, activeProfileId: 'direct', activeProfileName: 'Direct', activeProtocol: 'Direct',
+  bindingState: 'Unbound', oldGenerationTunnels: 0, bytesSent: 0, bytesReceived: 0, address: null, activeTunnels: 0, totalConnections: 0, lastConnection: null }
 export const initial: Config = {
   settings: {
     activeProfileId: 'direct',
@@ -132,13 +162,27 @@ const config = structuredClone(initial)
 const custom = 'C:\\Demo\\Portable.exe'
 function simulate(method: Method, params: unknown) {
   const s = config.settings
-  const p = params as Profile & Prefs & { enabled: boolean; path: string }
+  function sync() {
+    const node = s.profiles.find(n => n.id === s.activeProfileId)!
+    Object.assign(mock, { activeProfileId: node.id, activeProfileName: node.name, activeProtocol: node.protocol })
+    mock.generation++
+  }
+  const p = params as Draft & Prefs & { enabled: boolean; path: string }
   switch (method) {
     case 'system.getBootstrap':
       return { app: 'YueLing Relay', bridge: mock, config }
     case 'bridge.toggle':
+      mock.bindingState = p.enabled ? 'Listening' : 'Unbound'
       mock.address = p.enabled ? '127.0.0.1:52160' : null
       return mock
+    case 'bridge.connections':
+      return { currentGeneration: mock.generation, activeCount: 0, oldGenerationCount: 0,
+        totalBytesSent: 0, totalBytesReceived: 0, active: [], recent: [] }
+    case 'bridge.reconnectOld':
+    case 'bridge.closeConnection':
+      return { closed: 0, bridge: mock }
+    case 'profiles.testHandshake':
+      return { success: true, latencyMs: 3, stage: 'Ready', detail: 'Ready' }
     case 'bridge.status':
       return mock
     case 'env.inspect':
@@ -158,16 +202,22 @@ function simulate(method: Method, params: unknown) {
       return { latencyMs: 1 }
     case 'profiles.list':
       return s.profiles
-    case 'profiles.save':
-      s.profiles = [...s.profiles.filter((i) => i.id !== p.id), p]
+    case 'profiles.save': {
+      const { username, password, clearCredential, ...profile } = p
+      const prior = s.profiles.find(n => n.id === p.id)
+      profile.hasCredential = !clearCredential && p.authType !== 'None' && (!!(username && password) || !!prior?.hasCredential)
+      s.profiles = [...s.profiles.filter((i) => i.id !== p.id), profile]
+      if (p.id === s.activeProfileId) sync()
       break
+    }
     case 'profiles.delete':
       s.profiles = s.profiles.filter((i) => i.id !== p.id)
-      if (s.activeProfileId === p.id) s.activeProfileId = 'direct'
+      if (s.activeProfileId === p.id) { s.activeProfileId = 'direct'; sync() }
       break
     case 'profiles.activate':
       s.activeProfileId = p.id
-      break
+      sync()
+      return { config, bridge: mock, switchResult: { generation: mock.generation, remainingOldConnections: 0, closedOldConnections: 0 } }
     case 'settings.update':
       s.uiPreferences = p
       break

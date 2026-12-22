@@ -1,39 +1,126 @@
+using System.Diagnostics;
 using System.Net;
+using System.Net.Security;
 using System.Net.Sockets;
 using YueLingRelay.Core;
 
 namespace YueLingRelay.ProxyEngine;
 
-public interface IUpstreamConnector
+public sealed record Destination(string Host, int Port, byte[]? AbsoluteHeader = null);
+
+public sealed class UpstreamConnection(TcpClient client) : IDisposable
 {
-    Task<TcpClient> ConnectAsync(RouteSnapshot route, string host, int port, IPEndPoint listener, CancellationToken token);
+    public Stream Stream { get; internal set; } = client.GetStream();
+    public ReadOnlyMemory<byte> Prefix { get; internal set; }
+    public void Shutdown() => client.Client.Shutdown(SocketShutdown.Send);
+    public void Dispose()
+    {
+        try { Stream.Dispose(); }
+        finally { client.Dispose(); }
+    }
 }
 
-public sealed class DirectUpstreamConnector : IUpstreamConnector
+public interface IUpstreamConnector
 {
-    public async Task<TcpClient> ConnectAsync(RouteSnapshot route, string host, int port, IPEndPoint listener, CancellationToken token)
+    Task<UpstreamConnection> ConnectAsync(RouteSnapshot route, Destination? target, IPEndPoint listener, CancellationToken ct);
+}
+
+public sealed class CompositeUpstreamConnector(ICredentialProvider? credentials = null,
+    RemoteCertificateValidationCallback? validation = null) : IUpstreamConnector
+{
+    private readonly DirectUpstreamConnector direct = new();
+    private readonly HttpProxyUpstreamConnector http = new(credentials, validation);
+    private readonly Socks5UpstreamConnector socks = new(credentials);
+
+    public Task<UpstreamConnection> ConnectAsync(RouteSnapshot route, Destination? target, IPEndPoint listener, CancellationToken ct)
     {
-        if (route.Mode != RouteMode.Direct) throw new NotSupportedException("Upstream proxy not configured");
-        // Resolve once and connect only to these checked addresses.
-        var addresses = await Dns.GetHostAddressesAsync(host, token);
-        if (port == listener.Port && addresses.Any(IsLocal))
-            throw new InvalidDataException("Recursive target");
-        var client = new TcpClient();
-        try
+        IUpstreamConnector connector = route.Profile.Protocol switch
         {
-            await client.ConnectAsync(addresses, port, token);
-            return client;
-        }
-        catch
-        {
-            client.Dispose();
-            throw;
-        }
+            ProxyProtocol.Direct when route.AuthType == ProxyAuthType.None => direct,
+            ProxyProtocol.Http or ProxyProtocol.Https => http,
+            ProxyProtocol.Socks5 => socks,
+            _ => throw new ProxyException(ErrorCode.YL3002)
+        };
+        return connector.ConnectAsync(route, target, listener, ct);
+    }
+}
+
+internal static class Transport
+{
+    public static async Task<ProxyCredential?> CredentialAsync(ICredentialProvider? provider, RouteSnapshot route,
+        ProxyAuthType supported, CancellationToken ct)
+    {
+        if (route.AuthType == ProxyAuthType.None) return null;
+        if (route.AuthType != supported) throw new ProxyException(ErrorCode.YL3002);
+        var value = provider == null ? null : await provider.GetAsync(route.ProfileId, ct);
+        if (value == null || value.Endpoint != null && value.Endpoint != route.Profile ||
+            string.IsNullOrEmpty(value.Username) || string.IsNullOrEmpty(value.Password))
+            throw new ProxyException(ErrorCode.YL3013, HandshakeStage.Auth);
+        return value;
+    }
+
+    public static async Task<IPAddress[]> ResolveAsync(string host, int port, IPEndPoint listener, CancellationToken ct)
+    {
+        var addresses = await Dns.GetHostAddressesAsync(host, ct);
+        if (port == listener.Port && addresses.Any(IsLocal)) throw new ProxyException(ErrorCode.YL3015, HandshakeStage.Tcp);
+        if (addresses.Length == 0) throw new ProxyException(ErrorCode.YL3012, HandshakeStage.Tcp);
+        return addresses;
     }
 
     private static bool IsLocal(IPAddress address)
     {
         if (address.IsIPv4MappedToIPv6) address = address.MapToIPv4();
         return IPAddress.IsLoopback(address) || address.Equals(IPAddress.Any) || address.Equals(IPAddress.IPv6Any);
+    }
+
+    public static async Task<UpstreamConnection> OpenAsync(string host, int port, IPEndPoint listener, CancellationToken ct)
+    {
+        var client = new TcpClient();
+        try
+        {
+            var addresses = await ResolveAsync(host, port, listener, ct);
+            await client.ConnectAsync(addresses, port, ct);
+            return new(client);
+        }
+        catch (Exception e)
+        {
+            client.Dispose();
+            if (e is ProxyException or OperationCanceledException) throw;
+            throw new ProxyException(ErrorCode.YL3012, HandshakeStage.Tcp);
+        }
+    }
+}
+
+public sealed class DirectUpstreamConnector : IUpstreamConnector
+{
+    public Task<UpstreamConnection> ConnectAsync(RouteSnapshot route, Destination? target, IPEndPoint listener, CancellationToken ct)
+    {
+        if (route.Mode != RouteMode.Direct || route.AuthType != ProxyAuthType.None || target == null)
+            throw new ProxyException(ErrorCode.YL3002);
+        return Transport.OpenAsync(target.Host, target.Port, listener, ct);
+    }
+}
+
+public sealed class UpstreamHandshakeTester(IUpstreamConnector connector)
+{
+    public async Task<HandshakeResult> TestAsync(Profile profile, IPEndPoint? listener, CancellationToken ct,
+        Destination? target = null)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(TimeSpan.FromSeconds(10));
+        var timer = Stopwatch.StartNew();
+        try
+        {
+            using var connection = await connector.ConnectAsync(profile.ToRoute(), target,
+                listener ?? new(IPAddress.Loopback, 0), deadline.Token);
+            return new(true, timer.ElapsedMilliseconds, HandshakeStage.Ready, null, "Ready");
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception ex)
+        {
+            var failure = ex as ProxyException;
+            var code = failure?.Code ?? ErrorCode.YL3012;
+            return new(false, timer.ElapsedMilliseconds, failure?.Stage ?? HandshakeStage.Protocol, code, code.ToString());
+        }
     }
 }

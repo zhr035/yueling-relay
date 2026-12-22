@@ -8,18 +8,22 @@ namespace YueLingRelay.ProxyEngine;
 
 public sealed class LoopbackProxyBridge(RouteSnapshotStore? routes = null, IUpstreamConnector? connector = null) : IProxyBridge
 {
-    private readonly RouteSnapshotStore store = routes ?? new();
-    private readonly IUpstreamConnector upstream = connector ?? new DirectUpstreamConnector();
+    private readonly ConnectionRegistry registry = new(routes ?? new());
+    private readonly IUpstreamConnector upstream = connector ?? new CompositeUpstreamConnector();
     private readonly SemaphoreSlim gate = new(1, 1);
     private CancellationTokenSource? lifetime;
     private Task? serving;
     private volatile IPEndPoint? endpoint;
-    private volatile string? last;
-    private int active;
     private long total;
     private bool disposed;
 
-    public BridgeStatus Status => new(endpoint?.ToString(), Volatile.Read(ref active), Interlocked.Read(ref total), last);
+    public BridgeStatus Status => registry.Status(endpoint?.ToString(), Interlocked.Read(ref total));
+    public BridgeConnectionsSnapshot GetConnectionsSnapshot() => registry.Snapshot();
+    public Task<SwitchResult> SwitchRouteAsync(RouteSnapshot next, SwitchMode mode, CancellationToken ct = default) =>
+        registry.SwitchAsync(next, mode, ct);
+    public Task<int> CloseOldConnectionsAsync(CancellationToken ct = default) => registry.CloseAsync(null, ct);
+    public async Task<bool> CloseConnectionAsync(long connectionId, CancellationToken ct = default) =>
+        await registry.CloseAsync(connectionId, ct) != 0;
 
     public async Task StartAsync(CancellationToken cancellationToken = default)
     {
@@ -29,7 +33,14 @@ public sealed class LoopbackProxyBridge(RouteSnapshotStore? routes = null, IUpst
             ObjectDisposedException.ThrowIf(disposed, this);
             if (lifetime != null) return;
             var listener = new TcpListener(IPAddress.Loopback, 0) { ExclusiveAddressUse = true };
-            listener.Start();
+            try { listener.Start(); }
+            catch
+            {
+                listener.Stop();
+                registry.SetState(BindingState.Failed, ErrorCode.YL3001);
+                throw;
+            }
+            registry.SetState(BindingState.Listening);
             endpoint = (IPEndPoint)listener.LocalEndpoint;
             lifetime = new();
             var token = lifetime.Token;
@@ -53,6 +64,7 @@ public sealed class LoopbackProxyBridge(RouteSnapshotStore? routes = null, IUpst
             endpoint = null;
             await source.CancelAsync().ConfigureAwait(false);
             await serving!.ConfigureAwait(false);
+            registry.SetState(BindingState.Unbound);
         }
         finally { gate.Release(); }
     }
@@ -90,36 +102,71 @@ public sealed class LoopbackProxyBridge(RouteSnapshotStore? routes = null, IUpst
         using var setup = CancellationTokenSource.CreateLinkedTokenSource(token);
         setup.CancelAfter(TimeSpan.FromSeconds(15));
         bool started = false;
+        ConnectionRegistry.Entry? entry = null;
+        ErrorCode? failure = null;
         try
         {
             var stream = client.GetStream();
             var request = await ProxyRequest.ReadAsync(stream, setup.Token);
-            using var target = await upstream.ConnectAsync(store.Current, request.Host, request.Port, local, setup.Token);
-            var remote = target.GetStream();
-            last = $"{(request.OriginHeader == null ? "CONNECT" : "HTTP")} {target.Client.RemoteEndPoint}";
-            Interlocked.Increment(ref active);
-            started = true;
-            if (request.OriginHeader == null)
-                await stream.WriteAsync("HTTP/1.1 200 Connection Established\r\n\r\n"u8.ToArray(), setup.Token);
-            else
-                await remote.WriteAsync(request.OriginHeader, setup.Token);
+            entry = registry.Register(request, token);
+            using var cancelSetup = entry.Stop.Token.Register(setup.Cancel);
+            var route = entry.Route;
+            bool httpProxy = request.OriginHeader != null && route.Profile.Protocol is ProxyProtocol.Http or ProxyProtocol.Https;
+            using var target = await upstream.ConnectAsync(route,
+                new(request.Host, request.Port, request.AbsoluteHeader), local, setup.Token);
+            var remote = target.Stream;
+            if (!httpProxy)
+            {
+                registry.Ready(entry);
+                started = true;
+                if (request.OriginHeader == null)
+                {
+                    await stream.WriteAsync("HTTP/1.1 200 Connection Established\r\n\r\n"u8.ToArray(), setup.Token);
+                    if (!target.Prefix.IsEmpty)
+                    {
+                        await stream.WriteAsync(target.Prefix, setup.Token);
+                        entry.Count(target.Prefix.Length, false);
+                    }
+                }
+                else
+                {
+                    await remote.WriteAsync(request.OriginHeader, setup.Token);
+                    entry.Count(request.OriginHeader.Length, true);
+                }
+            }
 
-            await ForwardAsync(stream, remote, request,
-                () => target.Client.Shutdown(SocketShutdown.Send),
-                () => client.Client.Shutdown(SocketShutdown.Send), token);
+            async Task ReadResponse(CancellationToken ct)
+            {
+                using var header = CancellationTokenSource.CreateLinkedTokenSource(setup.Token, ct);
+                var response = await HttpProxyUpstreamConnector.ResponseAsync(remote, header.Token);
+                started = true;
+                registry.Ready(entry);
+                await stream.WriteAsync(response.Header, ct);
+                await stream.WriteAsync(response.Prefix, ct);
+                entry.Count(response.Header.Length + response.Prefix.Length, false);
+            }
+
+            await ForwardAsync(stream, remote, request, target.Shutdown,
+                () => client.Client.Shutdown(SocketShutdown.Send), entry.Stop.Token, entry, httpProxy ? ReadResponse : null);
         }
         catch (Exception ex)
         {
-            if (token.IsCancellationRequested && ex is OperationCanceledException) return;
-            string status = ex switch
+            if (token.IsCancellationRequested || entry?.Stop.IsCancellationRequested == true) return;
+            failure = ex switch
             {
-                InvalidDataException => "400 Bad Request",
-                OperationCanceledException => "408 Request Timeout",
+                ProxyException e => e.Code,
+                InvalidDataException => ErrorCode.YL1001,
+                OperationCanceledException when entry == null => ErrorCode.YL3004,
+                _ => started ? ErrorCode.YL3001 : ErrorCode.YL3012
+            };
+            string status = failure switch
+            {
+                ErrorCode.YL1001 or ErrorCode.YL3015 => "400 Bad Request",
+                ErrorCode.YL3004 => "408 Request Timeout",
                 _ => "502 Bad Gateway"
             };
-            last = $"{(started ? "Relay" : status)} · {ex.GetType().Name}";
-            Trace.TraceWarning("Bridge: {0}", last);
-            if (!started && !token.IsCancellationRequested)
+            Trace.TraceWarning("Bridge: {0}", failure);
+            if (!started)
             {
                 using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
                 deadline.CancelAfter(TimeSpan.FromSeconds(2));
@@ -131,30 +178,46 @@ public sealed class LoopbackProxyBridge(RouteSnapshotStore? routes = null, IUpst
                 catch (Exception writeError) { Trace.TraceWarning("Error response: {0}", writeError.GetType().Name); }
             }
         }
-        finally { if (started) Interlocked.Decrement(ref active); }
+        finally
+        {
+            if (entry != null)
+            {
+                registry.Finish(entry, failure);
+                entry.Dispose();
+            }
+        }
     }
 
     internal static async Task ForwardAsync(Stream client, Stream remote, ProxyRequest request,
-        Action finishUpstream, Action finishDownstream, CancellationToken token)
+        Action finishUpstream, Action finishDownstream, CancellationToken token,
+        ConnectionRegistry.Entry? entry = null, Func<CancellationToken, Task>? response = null)
     {
         using var relay = CancellationTokenSource.CreateLinkedTokenSource(token);
-        var send = PumpAsync(client, remote, finishUpstream, request, relay.Token);
-        var receive = PumpAsync(remote, client, finishDownstream, null, relay.Token);
+        var send = PumpAsync(client, remote, finishUpstream, request, relay.Token, entry);
+        async Task ReceiveAsync()
+        {
+            if (response != null) await response(relay.Token);
+            await PumpAsync(remote, client, finishDownstream, null, relay.Token, entry);
+        }
+        var receive = ReceiveAsync();
         var first = await Task.WhenAny(send, receive);
         // A normal CONNECT EOF closes only that direction. A fault must unblock the other pump.
         if (!first.IsCompletedSuccessfully || (request.OriginHeader != null && first == receive))
             await relay.CancelAsync();
-        await Task.WhenAll(send, receive);
+        try { await Task.WhenAll(send, receive); }
+        catch (OperationCanceledException) when (first.IsCompletedSuccessfully && !token.IsCancellationRequested &&
+            !send.IsFaulted && !receive.IsFaulted) { /* HTTP server completed before the upload. */ }
     }
 
     private static async Task PumpAsync(Stream input, Stream output, Action finish,
-        ProxyRequest? request, CancellationToken token)
+        ProxyRequest? request, CancellationToken token, ConnectionRegistry.Entry? entry)
     {
         if (request?.OriginHeader != null)
         {
             long remaining = request.Length;
             int initial = (int)Math.Min(remaining, request.Prefix.Length);
             await output.WriteAsync(request.Prefix[..initial], token);
+            entry?.Count(initial, true);
             remaining -= initial;
             var buffer = new byte[16384];
             while (remaining > 0)
@@ -162,6 +225,7 @@ public sealed class LoopbackProxyBridge(RouteSnapshotStore? routes = null, IUpst
                 int n = await input.ReadAsync(buffer.AsMemory(0, (int)Math.Min(remaining, buffer.Length)), token);
                 if (n == 0) throw new EndOfStreamException();
                 await output.WriteAsync(buffer.AsMemory(0, n), token);
+                entry?.Count(n, true);
                 remaining -= n;
             }
             // HTTP has an explicit length. Keep the transport open for the response.
@@ -170,7 +234,17 @@ public sealed class LoopbackProxyBridge(RouteSnapshotStore? routes = null, IUpst
         else
         {
             if (request != null && !request.Prefix.IsEmpty) await output.WriteAsync(request.Prefix, token);
-            await input.CopyToAsync(output, token);
+            if (request != null) entry?.Count(request.Prefix.Length, true);
+            if (entry == null) await input.CopyToAsync(output, token);
+            else
+            {
+                var buffer = new byte[16384];
+                while (await input.ReadAsync(buffer, token) is int n && n > 0)
+                {
+                    await output.WriteAsync(buffer.AsMemory(0, n), token);
+                    entry.Count(n, request != null);
+                }
+            }
         }
         finish();
     }

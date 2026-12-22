@@ -5,10 +5,10 @@ public sealed class ArchitectureTests
     [Fact]
     public void CoreIsPortable()
     {
-        var assembly = typeof(RouteSnapshot).Assembly;
-        Assert.DoesNotContain(assembly.GetReferencedAssemblies(), a =>
-            new[] { "Windows", "Presentation", "WebView2", "WPF", "WinForms" }.Any(n =>
-                a.Name!.Contains(n, StringComparison.OrdinalIgnoreCase)));
+        foreach (var assembly in new[] { typeof(RouteSnapshot).Assembly, typeof(YueLingRelay.ProxyEngine.LoopbackProxyBridge).Assembly })
+            Assert.DoesNotContain(assembly.GetReferencedAssemblies(), a =>
+                new[] { "Windows", "ProtectedData", "DPAPI", "Presentation", "WebView2", "WPF", "WinForms" }.Any(n =>
+                    a.Name!.Contains(n, StringComparison.OrdinalIgnoreCase)));
     }
 
     [Fact]
@@ -24,7 +24,7 @@ public sealed class ArchitectureTests
         {
             string source = System.Text.RegularExpressions.Regex.Replace(File.ReadAllText(file), @"\s+", "");
             foreach (string banned in new[] { "EnvironmentVariableTarget.User", "EnvironmentVariableTarget.Machine",
-                "SendMessageTimeout", "WM_SETTINGCHANGE", "SetEnvironmentVariable(", "GetProcessesByName(", ".Kill(", "setx.exe", "Registry.SetValue(", ".SetValue(", "WinInet.dll", "WinHttp.dll" })
+                "SendMessageTimeout", "WM_SETTINGCHANGE", "SetEnvironmentVariable(", "GetProcessesByName(", ".Kill(", "setx", "RegSetValue", "CreateSubKey(", "WaitForExit()", "netsh", "route.exe", "Registry.SetValue(", ".SetValue(", "WinInet.dll", "WinHttp.dll" })
                 Assert.DoesNotContain(banned, source, StringComparison.OrdinalIgnoreCase);
         }
     }

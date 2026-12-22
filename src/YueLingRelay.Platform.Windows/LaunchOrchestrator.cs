@@ -32,16 +32,18 @@ public static class ProcessInspector
 }
 
 public sealed record LaunchOutcome(int? Pid, bool AlreadyRunning);
-public sealed class LaunchOrchestrator(IProxyBridge bridge, IProcessLauncher launcher)
+public sealed class LaunchOrchestrator(IProxyBridge bridge, IProcessLauncher launcher, ICredentialStore? credentials = null)
 {
     public async Task<LaunchOutcome> StartAsync(AppInstallation app, LaunchMode mode, RelaySettings settings,
         CancellationToken token, string? workingDirectory = null)
     {
-        if (mode == LaunchMode.BridgeProxy && settings.ActiveProfileId != "direct")
-            throw new NotSupportedException("Phase 2");
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
         deadline.CancelAfter(TimeSpan.FromSeconds(8));
         var ct = deadline.Token;
+        var route = mode == LaunchMode.BridgeProxy
+            ? settings.Profiles.Single(p => p.Id == settings.ActiveProfileId) : Profile.Direct;
+        if (route.AuthType != ProxyAuthType.None && (credentials == null || !await credentials.HasAsync(route.Id, ct)))
+            throw new ProxyException(ErrorCode.YL3013, HandshakeStage.Auth);
         bool cli = app.Kind == InstallationKind.CodexCli;
         string target = app.AliasPath ?? app.Executable;
         if (cli)
@@ -67,6 +69,8 @@ public sealed class LaunchOrchestrator(IProxyBridge bridge, IProcessLauncher lau
         IPEndPoint? endpoint = null;
         if (mode is LaunchMode.BridgeDirect or LaunchMode.BridgeProxy)
         {
+            if (bridge.Status.ActiveProfileId != route.Id || bridge.Status.ActiveProtocol != route.Protocol)
+                await bridge.SwitchRouteAsync(route.ToRoute(), SwitchMode.Graceful, ct);
             await bridge.StartAsync(ct);
             endpoint = IPEndPoint.Parse(bridge.Status.Address!);
         }
