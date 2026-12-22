@@ -37,7 +37,7 @@ Windows PowerShell 5.1 · .NET 10 SDK · Node.js 24 · pnpm 11 · WebView2 Runti
 .\eng\publish.ps1
 ```
 
-测试脚本包含构建。Release 文件被占用时可运行 `.\eng\test.ps1 -Configuration Debug`。发布脚本单独构建前端和自包含 Release，写入 `artifacts\release\`。CI 在主分支推送和 PR 时测试，`v*` 标签触发测试、打包与 GitHub Release。
+测试脚本包含构建。Release 文件被占用时可运行 `.\eng\test.ps1 -Configuration Debug`。发布脚本单独构建前端和自包含 Release，写入 `artifacts\release\`。CI 在主分支推送和 PR 时测试。形如 `v1.0.0` 的三段数字版本标签触发只读构建和测试。发布任务校验包名与 SHA-256 后仅创建 GitHub Release 草稿，须经人工复核后再公开。
 
 ```text
 React / TypeScript  ── WebView2 JSON-RPC ──  Desktop (WPF)

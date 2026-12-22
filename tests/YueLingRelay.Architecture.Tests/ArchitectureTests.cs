@@ -36,15 +36,21 @@ public sealed class ArchitectureTests
         var root = new DirectoryInfo(AppContext.BaseDirectory);
         while (!File.Exists(Path.Combine(root.FullName, "YueLingRelay.slnx")))
             root = root.Parent ?? throw new DirectoryNotFoundException();
-        var files = Directory.EnumerateFiles(Path.Combine(root.FullName, "src"), "*", SearchOption.AllDirectories)
-            .Where(path => !path.Split(Path.DirectorySeparatorChar).Any(s => s is "bin" or "obj")).ToList();
-        Assert.NotEmpty(files);
+        var src = Path.Combine(root.FullName, "src");
+        var repairer = Path.Combine(src, "YueLingRelay.Platform.Windows", "TransactionalEnvironmentRepairer.cs");
+        var files = Directory.EnumerateFiles(src, "*", SearchOption.AllDirectories)
+            .Where(path => !Path.GetRelativePath(src, path).Split(Path.DirectorySeparatorChar).Any(s => s is "bin" or "obj")).ToList();
+        Assert.Contains(repairer, files);
         foreach (string file in files)
         {
             string source = System.Text.RegularExpressions.Regex.Replace(File.ReadAllText(file), @"\s+", "");
-            if (Path.GetFileName(file) != "TransactionalEnvironmentRepairer.cs")
-                foreach (var forbidden in new[] { ".SetValue(", ".DeleteValue(", "writable:true", "OpenSubKey(\"Environment\",true" })
+            if (file != repairer)
+            {
+                // Require explicit read-only access, including for keys other than Environment.
+                Assert.DoesNotMatch(@"OpenSubKey\((?![^,()]+,(?:writable:)?false\))", source);
+                foreach (var forbidden in new[] { ".SetValue(", ".DeleteValue(", ".DeleteSubKey", "writable:true", "RegistryRights.", "RegDelete" })
                     Assert.DoesNotContain(forbidden, source, StringComparison.OrdinalIgnoreCase);
+            }
             foreach (string banned in new[] { "EnvironmentVariableTarget.User", "EnvironmentVariableTarget.Machine",
                 "SendMessageTimeout", "WM_SETTINGCHANGE", "SetEnvironmentVariable(", "GetProcessesByName(", ".Kill(", "setx", "RegSetValue", "CreateSubKey(", "WaitForExit()", "netsh", "route.exe", "Registry.SetValue(", "WinInet.dll", "WinHttp.dll" })
                 Assert.DoesNotContain(banned, source, StringComparison.OrdinalIgnoreCase);

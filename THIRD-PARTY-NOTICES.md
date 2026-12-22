@@ -8,6 +8,13 @@ The importer previews legacy profiles and omits embedded credentials. It does no
 
 ## Runtime and UI
 
+The self-contained win-x64 distribution includes both .NET 10 runtime packs. The following files ship in the portable ZIP under `licenses/dotnet/`.
+
+- .NET Runtime (`Microsoft.NETCore.App.Runtime.win-x64`) ships under the MIT license. See `dotnet-runtime.LICENSE.txt` and the bundled third-party notices in `dotnet-runtime.THIRD-PARTY-NOTICES.txt`.
+- .NET Windows Desktop Runtime (`Microsoft.WindowsDesktop.App.Runtime.win-x64`) ships under the MIT license. See `windowsdesktop-runtime.LICENSE.txt`.
+
+### Other UI components
+
 - Microsoft.Web.WebView2 supplies the WPF control and native loader. See the [SDK license](licenses/webview2.LICENSE.txt) and [notices](licenses/webview2.NOTICE.txt). The Evergreen runtime is separately installed.
 - React, React DOM and scheduler use the [Meta MIT license](licenses/react.MIT.txt).
 - Tailwind CSS uses the [Tailwind Labs MIT license](licenses/tailwindcss.MIT.txt).

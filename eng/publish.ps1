@@ -21,8 +21,40 @@ Invoke-RelayTool 'dotnet' ('publish src\YueLingRelay.Desktop\YueLingRelay.Deskto
 foreach ($file in @('LICENSE','THIRD-PARTY-NOTICES.md','licenses')) {
     Copy-Item -LiteralPath (Join-Path $repoRoot $file) -Destination $stage -Recurse -Force
 }
-foreach ($item in @('YueLingRelay.Desktop.exe','coreclr.dll','wwwroot\index.html','wwwroot\yueling-mascot.png','licenses\webview2.LICENSE.txt','WebView2Loader.dll')) {
-    if (!(Test-Path -LiteralPath (Join-Path $stage $item))) { throw "Missing $item" }
+# Use the shipped runtimepack versions and this restore's ordered NuGet roots.
+$assets = Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $repoRoot 'artifacts\publish-build\obj\YueLingRelay.Desktop\project.assets.json') | ConvertFrom-Json
+$deps = Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $stage 'YueLingRelay.Desktop.deps.json') | ConvertFrom-Json
+function Resolve-RuntimePack([string]$Id) {
+    $prefix = "runtimepack.$Id/"
+    $packs = @($deps.libraries.PSObject.Properties.Name | Where-Object { $_ -like "$prefix*" })
+    if ($packs.Count -ne 1 -or $packs[0].Substring($prefix.Length) -notmatch '^10\.\d+\.\d+$') {
+        throw "Missing or unexpected .NET 10 runtime pack: $Id"
+    }
+    $version = $packs[0].Substring($prefix.Length)
+    foreach ($folder in $assets.packageFolders.PSObject.Properties.Name) {
+        $path = Join-Path $folder "$($Id.ToLowerInvariant())\$version"
+        if (Test-Path -LiteralPath $path -PathType Container) { return $path }
+    }
+    throw "Restored package not found: $Id/$version"
+}
+$runtime = Resolve-RuntimePack 'Microsoft.NETCore.App.Runtime.win-x64'
+$desktop = Resolve-RuntimePack 'Microsoft.WindowsDesktop.App.Runtime.win-x64'
+$licenses = Join-Path $stage 'licenses\dotnet'
+[IO.Directory]::CreateDirectory($licenses) | Out-Null
+Copy-Item -LiteralPath (Join-Path $runtime 'LICENSE.TXT') -Destination (Join-Path $licenses 'dotnet-runtime.LICENSE.txt')
+Copy-Item -LiteralPath (Join-Path $runtime 'THIRD-PARTY-NOTICES.TXT') -Destination (Join-Path $licenses 'dotnet-runtime.THIRD-PARTY-NOTICES.txt')
+Copy-Item -LiteralPath (Join-Path $desktop 'LICENSE') -Destination (Join-Path $licenses 'windowsdesktop-runtime.LICENSE.txt')
+foreach ($item in @(
+    'YueLingRelay.Desktop.exe','coreclr.dll','wwwroot\index.html','wwwroot\yueling-mascot.png',
+    'licenses\webview2.LICENSE.txt','WebView2Loader.dll',
+    'licenses\dotnet\dotnet-runtime.LICENSE.txt',
+    'licenses\dotnet\dotnet-runtime.THIRD-PARTY-NOTICES.txt',
+    'licenses\dotnet\windowsdesktop-runtime.LICENSE.txt'
+)) {
+    $path = Join-Path $stage $item
+    if (!(Test-Path -LiteralPath $path -PathType Leaf) -or (Get-Item -LiteralPath $path).Length -eq 0) {
+        throw "Missing or empty: $item"
+    }
 }
 $app = Get-Item -LiteralPath (Join-Path $stage 'YueLingRelay.Desktop.exe')
 if ($app.VersionInfo.ProductVersion -ne '1.0.0') { throw 'Unexpected product version' }
