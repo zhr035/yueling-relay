@@ -68,7 +68,7 @@ public sealed class PhaseOneTests : IDisposable
     public async Task LegacyPreviewIsReadOnlyAndStripsCredentials()
     {
         string file = Path.Combine(temp.CreateSubdirectory("CodexProxySwitcher").FullName, "settings.json");
-        const string raw = """{"ProxyUrl":"socks5://demo:secret@localhost:7891","ProxyHost":"localhost","ProxyPort":7890,"CodexExePath":"C:\\测试 目录\\LaunchCodex.exe"}""";
+        const string raw = """{"ProxyUrl":"socks5://demo:secret@localhost:7891","ProxyHost":"localhost","ProxyPort":7890,"CodexExePath":"C:\\path\\to\\测试 目录\\LaunchCodex.exe"}""";
         File.WriteAllText(file, raw);
         var preview = await new LegacyUpstreamImporter(temp.FullName).PreviewAsync(default);
         Assert.True(preview[0].Conflict);
@@ -76,7 +76,7 @@ public sealed class PhaseOneTests : IDisposable
         Assert.Equal(ProxyProtocol.Socks5, preview[0].Profile!.Protocol);
         Assert.Equal(7891, preview[0].Profile!.Port);
         var imported = LegacyUpstreamImporter.Import(RelaySettings.Default, preview[0]);
-        Assert.Equal(@"C:\测试 目录\LaunchCodex.exe", Assert.Single(imported.CustomInstallations));
+        Assert.Equal(@"C:\path\to\测试 目录\LaunchCodex.exe", Assert.Single(imported.CustomInstallations));
         Assert.DoesNotContain("secret", JsonSerializer.Serialize(preview));
         Assert.Equal(raw, File.ReadAllText(file));
     }
@@ -152,7 +152,7 @@ public sealed class PhaseOneTests : IDisposable
         foreach (var file in new DirectoryInfo(folder).GetFiles()) file.CopyTo(Path.Combine(dir.FullName, file.Name));
         var path = Path.Combine(dir.FullName, "Custom 月玲 Launcher.exe");
         File.Move(Path.Combine(dir.FullName, "YueLingRelay.EnvProbe.exe"), path);
-        var inspector = new WindowsEnvironmentInspector();
+        var inspector = new WindowsEnvironmentInspector(new MemoryEnvironment());
         var before = await inspector.InspectAsync();
         await using var bridge = new LoopbackProxyBridge();
         var probe = new Probe();
@@ -253,7 +253,7 @@ public sealed class PhaseOneTests : IDisposable
     }
 
     private HostBridge Host(IProxyBridge bridge) => new(bridge, new InstallationDiscovery(),
-        new WindowsEnvironmentInspector(), Store, legacy: new LegacyUpstreamImporter(temp.FullName));
+        new WindowsEnvironmentInspector(new MemoryEnvironment()), Store, legacy: new LegacyUpstreamImporter(temp.FullName));
 
     [Fact]
     public async Task RpcSizeIsMeasuredInUtf8Bytes()
@@ -273,7 +273,7 @@ public sealed class PhaseOneTests : IDisposable
     [InlineData("profiles.activate", """{"id":"direct","id":"direct"}""")]
     [InlineData("launch.startCli", """{"mode":"CleanLaunch","args":"extra"}""")]
     [InlineData("launch.start", """{"mode":2}""")]
-    [InlineData("discovery.addCustom", """{"path":"C:\\not-picked.exe"}""")]
+    [InlineData("discovery.addCustom", """{"path":"C:\\path\\to\\not-picked.exe"}""")]
     [InlineData("legacy.import", """{"source":"not-previewed"}""")]
     [InlineData("settings.update", """{"theme":"Dark"}""")]
     public async Task RejectInvalidRpc(string method, string args)

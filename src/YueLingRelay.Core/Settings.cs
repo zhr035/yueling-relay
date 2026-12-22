@@ -35,6 +35,17 @@ public sealed record Profile(string Id, string Name, ProxyProtocol Protocol, str
 public sealed record RelaySettings(int SchemaVersion, UiPreferences UiPreferences, string ActiveProfileId,
     Profile[] Profiles, string[] CustomInstallations)
 {
+    public RoutingRule[] Rules { get; init; } = [];
+    public FailoverGroup[] FailoverGroups { get; init; } = [];
+    public Hotkeys Hotkeys { get; init; } = new();
+
+    public RouteSnapshot Snapshot() => Profiles.Single(x => x.Id == ActiveProfileId).ToRoute() with
+    {
+        Profiles = [.. Profiles],
+        Rules = [.. Rules.OrderBy(r => r.Priority)],
+        FailoverGroups = [.. FailoverGroups.Select(g => g with { ProfileIds = [.. g.ProfileIds] })]
+    };
+
     public static RelaySettings Default => new(1, UiPreferences.Default, "direct", [Profile.Direct], []);
 
     public void Validate()
@@ -47,6 +58,7 @@ public sealed record RelaySettings(int SchemaVersion, UiPreferences UiPreference
             CustomInstallations.Distinct(StringComparer.OrdinalIgnoreCase).Count() != CustomInstallations.Length)
             throw new ArgumentException("Invalid settings");
         foreach (var p in Profiles) p.Validate();
+        RoutingRule.ValidateAll(this);
     }
 }
 

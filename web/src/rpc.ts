@@ -1,4 +1,21 @@
+export type Rule = {
+  id: string; name: string; enabled: boolean; priority: number
+  matchType: 'ExactDomain' | 'DomainSuffix' | 'Port' | 'Default'; pattern: string
+  action: 'Direct' | 'Profile' | 'FailoverGroup' | 'Reject'; targetId?: string | null
+}
+export type Group = { id: string; name: string; profileIds: string[]; allowDirectFallback: boolean }
+export type Hotkeys = { enabled: boolean; toggleWindow: string; toggleBridge: string }
+export type Health = Record<string, {state: string; error?: string; failures: number; observed: boolean}>
+export type Preview = { name: string; expectedHash: string }
+export type Transaction = { id: string; created: string; state: string; keys: string[]; conflicts: string[] }
+export type Report = {
+  bindingState: string; checkedAt: string; profileId: string; environment?: Snapshot
+  endpoints: {host: string; port: number; steps: {
+    layer: string; state: string; milliseconds: number; detail: string; errorCode?: string; httpStatus?: number
+  }[]}[]
+}
 export type Connection = {
+  ruleName?: string; groupName?: string
   id: number; generation: number; profileId: string; profileName: string; method: string
   targetHost: string; targetPort: number; startedAtUtc: string; endedAtUtc?: string
   bytesSent: number; bytesReceived: number; state: 'Active' | 'Failed' | 'Closed'; errorCode?: string
@@ -11,6 +28,7 @@ export type Handshake = { success: boolean; latencyMs: number; stage: string; er
 export interface Status {
   generation: number
   activeProfileId: string
+  enabledRules?: number
   activeProfileName: string
   activeProtocol: Profile['protocol']
   bindingState: 'Unbound' | 'Listening' | 'Bound' | 'Degraded' | 'Failed'
@@ -47,6 +65,7 @@ export interface Snapshot {
   process: Key[]
   user: Key[]
   hkcuWrites: number
+  findings?: {scope: string; key: string; status: string; differs: boolean}[]
 }
 export type Mode = 'BridgeDirect' | 'BridgeProxy' | 'CleanLaunch' | 'FollowDefault'
 export type Prefs = {
@@ -69,7 +88,7 @@ export type Profile = {
 }
 export type Draft = Profile & { username?: string; password?: string; clearCredential?: boolean }
 export type Config = {
-  settings: { activeProfileId: string; uiPreferences: Prefs; profiles: Profile[]; customInstallations: string[] }
+  settings: { rules: Rule[]; failoverGroups: Group[]; hotkeys: Hotkeys; activeProfileId: string; uiPreferences: Prefs; profiles: Profile[]; customInstallations: string[] }
   warning?: { code: string; quarantinePath: string; restoredBackup: boolean }
 }
 export type Legacy = {
@@ -90,7 +109,7 @@ export type Candidate = {
 }
 type Launch = { pid?: number; alreadyRunning: boolean }
 type Methods = {
-  'system.getBootstrap': [undefined, { app: string; bridge: Status; config: Config }]
+  'system.getBootstrap': [undefined, { app: string; hotkeyConflict?: boolean; bridge: Status; config: Config }]
   'discovery.scan': [undefined, Scan]
   'discovery.pickExecutable': [undefined, { path?: string }]
   'discovery.addCustom': [{ path: string }, Config]
@@ -99,7 +118,24 @@ type Methods = {
   'bridge.toggle': [{ enabled: boolean }, Status]
   'env.inspect': [undefined, Snapshot]
   'settings.get': [undefined, Config]
-  'settings.update': [Prefs, Config]
+  'settings.update': [Prefs & { hotkeys?: Hotkeys }, Config]
+  'rules.list': [undefined, Rule[]]
+  'rules.save': [Rule, Config]
+  'rules.delete': [{ id: string }, Config]
+  'rules.applyPreset': [{ proxyTargetId: string }, Config]
+  'failover.list': [undefined, Group[]]
+  'failover.save': [Group, Config]
+  'failover.delete': [{ id: string }, Config]
+  'failover.health': [undefined, Health]
+  'diagnostics.run': [{ id: string }, Report]
+  'diagnostics.exportReport': [undefined, { fileName: string; markdown: string }]
+  'env.repairPreview': [undefined, Preview[]]
+  'env.repairApply': [{ selected: Preview[]; confirmed: true }, Transaction]
+  'env.repairTransactions': [undefined, Transaction[]]
+  'env.repairRollback': [{ txId: string; confirmed: true }, Transaction]
+  'logs.recent': [undefined, string[]]
+  'shell.openLogsDir': [undefined, boolean]
+  'shell.openReportsDir': [undefined, boolean]
   'profiles.list': [undefined, Profile[]]
   'profiles.save': [Draft, Config]
   'profiles.delete': [{ id: string }, Config]
@@ -147,6 +183,8 @@ const mock: Status = { generation: 1, activeProfileId: 'direct', activeProfileNa
   bindingState: 'Unbound', oldGenerationTunnels: 0, bytesSent: 0, bytesReceived: 0, address: null, activeTunnels: 0, totalConnections: 0, lastConnection: null }
 export const initial: Config = {
   settings: {
+    hotkeys: { enabled: false, toggleWindow: 'Ctrl+Alt+Y', toggleBridge: 'Ctrl+Alt+Shift+Y' },
+    rules: [], failoverGroups: [],
     activeProfileId: 'direct',
     uiPreferences: {
       theme: 'Dark',
@@ -159,12 +197,13 @@ export const initial: Config = {
   },
 }
 const config = structuredClone(initial)
-const custom = 'C:\\Demo\\Portable.exe'
+const custom = 'C:\\path\\to\\Portable.exe'
 function simulate(method: Method, params: unknown) {
   const s = config.settings
   function sync() {
     const node = s.profiles.find(n => n.id === s.activeProfileId)!
     Object.assign(mock, { activeProfileId: node.id, activeProfileName: node.name, activeProtocol: node.protocol })
+    mock.enabledRules = s.rules.filter(r=>r.enabled).length
     mock.generation++
   }
   const p = params as Draft & Prefs & { enabled: boolean; path: string }
@@ -218,9 +257,45 @@ function simulate(method: Method, params: unknown) {
       s.activeProfileId = p.id
       sync()
       return { config, bridge: mock, switchResult: { generation: mock.generation, remainingOldConnections: 0, closedOldConnections: 0 } }
-    case 'settings.update':
-      s.uiPreferences = p
+    case 'settings.update': {
+      const { hotkeys, ...ui } = params as Prefs & { hotkeys?: Hotkeys }
+      s.uiPreferences = ui
+      if (hotkeys) s.hotkeys = hotkeys
       break
+    }
+    case 'rules.list': return s.rules
+    case 'rules.save':
+    case 'rules.delete':
+      s.rules = s.rules.filter(r => r.id !== p.id)
+      if (method === 'rules.save') s.rules.push(params as Rule)
+      sync()
+      break
+    case 'rules.applyPreset':
+      s.rules = ['auth.openai.com', 'ws.chatgpt.com', 'chatgpt.com', 'openai.com', 'oaistatic.com', 'oaiusercontent.com', ''].map((host, i) =>
+        ({ name: host || 'Direct', id: String(i), enabled: true, priority: host ? 10+i : 10000, pattern: host,
+          matchType: !host ? 'Default' : i < 2 ? 'ExactDomain' : 'DomainSuffix',
+          action: host ? 'Profile' : 'Direct', targetId: host ? (params as {proxyTargetId:string}).proxyTargetId : null }))
+      sync()
+      break
+    case 'failover.list': return s.failoverGroups
+    case 'failover.save':
+    case 'failover.delete':
+      s.failoverGroups = s.failoverGroups.filter(g => g.id !== p.id)
+      if (method === 'failover.save') s.failoverGroups.push(params as Group)
+      sync()
+      break
+    case 'failover.health': return {}
+    case 'diagnostics.run':
+      return { bindingState: mock.bindingState, checkedAt: new Date().toISOString(), profileId: p.id,
+        endpoints: [{host:'api.openai.com', port:443, steps: ['LocalNetwork','ProxyConfig','ProxyDns','ProxyTcp',
+          'ProxyHandshake','ProxyAuth','TunnelConnect','TargetTls','HttpReachability'].map(layer =>
+          ({ layer, state:'Passed', milliseconds:3, detail:'OK' }))}] }
+    case 'diagnostics.exportReport': return { fileName:'Preview', markdown:'# YueLing Relay · Preview' }
+    case 'logs.recent':
+    case 'env.repairPreview':
+    case 'env.repairTransactions': return []
+    case 'shell.openLogsDir':
+    case 'shell.openReportsDir': return true
     case 'discovery.pickExecutable':
       return { path: custom }
     case 'discovery.addCustom':
@@ -240,7 +315,7 @@ function simulate(method: Method, params: unknown) {
             executionAlias: 'chatgpt-desktop.exe',
             capabilities: { supportsAliasLaunch: true },
           },
-          ...[...s.customInstallations, 'C:\\Demo\\codex.cmd'].map((executable) => ({
+          ...[...s.customInstallations, 'C:\\path\\to\\codex.cmd'].map((executable) => ({
             executable,
             kind: executable === custom ? 'Custom' : 'CodexCli',
             capabilities: { supportsExeLaunch: true },
@@ -272,7 +347,7 @@ export function rpc<M extends Method>(
         pending.delete(requestId)
         reject(new Error('YL3004'))
       },
-      method === 'discovery.pickExecutable' ? 181000 : 16000,
+      method === 'discovery.pickExecutable' ? 181000 : method === 'diagnostics.run' ? 61000 : 16000,
     )
     pending.set(requestId, (reply) => {
       clearTimeout(timer)

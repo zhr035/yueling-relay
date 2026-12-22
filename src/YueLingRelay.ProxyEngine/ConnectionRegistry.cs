@@ -19,7 +19,10 @@ internal sealed class ConnectionRegistry(RouteSnapshotStore store)
         private readonly DateTimeOffset start = DateTimeOffset.UtcNow;
         private long up, down;
         public long Id => id;
-        public RouteSnapshot Route => route;
+        public RouteSnapshot Route { get; } = route;
+        public volatile RouteSnapshot Selected = route;
+        public volatile string? RuleName;
+        public volatile string? GroupName;
         public CancellationTokenSource Stop { get; } = CancellationTokenSource.CreateLinkedTokenSource(token);
         public TaskCompletionSource Done { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public string Method => request.OriginHeader == null ? "CONNECT" : "HTTP";
@@ -31,10 +34,11 @@ internal sealed class ConnectionRegistry(RouteSnapshotStore store)
         }
 
         public ConnectionRecord Record(ErrorCode? failure = null, bool finished = false) =>
-            new(id, route.Generation, route.ProfileId, route.ProfileName, Method, request.Host, request.Port,
+            new(id, Route.Generation, failure == ErrorCode.YL3016 ? "" : Selected.ProfileId,
+                failure == ErrorCode.YL3016 ? "—" : Selected.ProfileName, Method, request.Host, request.Port,
                 start, finished ? DateTimeOffset.UtcNow : null, Interlocked.Read(ref up), Interlocked.Read(ref down),
                 !finished ? ConnectionState.Active : failure == null ? ConnectionState.Closed : ConnectionState.Failed,
-                failure, failure?.ToString());
+                failure, failure?.ToString(), RuleName, GroupName);
 
         public void Dispose() => Stop.Dispose();
     }
@@ -72,7 +76,7 @@ internal sealed class ConnectionRegistry(RouteSnapshotStore store)
             active.Remove(item.Id);
             recent.Enqueue(item.Record(failure, true));
             if (recent.Count > 100) recent.Dequeue();
-            if (item.Route.Generation == store.Current.Generation && failure >= ErrorCode.YL3010)
+            if (item.Route.Generation == store.Current.Generation && failure is >= ErrorCode.YL3010 and <= ErrorCode.YL3015)
             {
                 state = BindingState.Degraded;
                 error = failure;
@@ -89,7 +93,7 @@ internal sealed class ConnectionRegistry(RouteSnapshotStore store)
             var route = store.Current;
             return new(address, active.Count, total, last, route.Generation, route.ProfileId, route.ProfileName,
                 route.Profile.Protocol, Old(route.Generation), Interlocked.Read(ref sent), Interlocked.Read(ref received),
-                state, error);
+                state, error, route.Rules.Count(r => r.Enabled));
         }
     }
 

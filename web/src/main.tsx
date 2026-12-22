@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
   Activity,
+  Stethoscope,
+  ListTree,
   ArrowRight,
   Boxes,
   Check,
@@ -40,6 +42,8 @@ import {
   preview,
   rpc,
   type Candidate,
+  type Health,
+  type Report,
   type Draft,
   type Handshake,
   type Installation,
@@ -52,6 +56,9 @@ import {
   type Status,
 } from './rpc'
 import { MonitorPage } from './Connections'
+import { Rules } from './Rules'
+import { Doctor, Findings } from './Doctor'
+import { Recovery } from './Recovery'
 import { Sky } from './Sky'
 import './style.css'
 
@@ -67,6 +74,10 @@ const blank = (): Profile => ({
   authType: 'None', dnsMode: 'Remote',
 })
 function Console() {
+  const [health, track] = useState<Health>({})
+  const [hotkeyConflict, flagConflict] = useState(false)
+  const [hit, setHit] = useState('')
+  const [report, diagnose] = useState<Report>()
   const [page, go] = useState(0)
   const [config, update] = useState(initial)
   const [status, setStatus] = useState<Status>()
@@ -92,17 +103,22 @@ function Console() {
   const name = (p: Profile) => (p.id === 'direct' ? t('直连', 'Direct') : p.name)
   const active = name(profiles.find((p) => p.id === activeProfileId)!)
   const unknown = error ? t('检测失败', 'Check failed') : t('未检测', 'Not checked')
-  const phase = t('代理故障时连接会失败，不会自动转为直连。', 'Upstream failures stop the connection. No direct fallback.')
+  const split = config.settings.rules.some(r=>r.enabled)
+  const panel = { config, t, run, update, say }
+  const start = (id:string) => void run(async()=>diagnose(await rpc('diagnostics.run',{id})))
+  const healthLabels:Record<string,string> = { Healthy:t('健康','Healthy'), Degraded:t('不稳定','Degraded'),
+    Unavailable:t('不可用','Unavailable'), Recovering:t('待恢复','Recovering'), AuthError:t('认证异常','Auth error') }
+  const phase = split ? t('按规则选择出口，未命中使用当前节点。','Rules apply first. Unmatched traffic uses the active profile.') : t('代理故障时连接会失败，不会自动转为直连。', 'Upstream failures stop the connection. No direct fallback.')
   const binding = status && {
     Unbound: t('未启动', 'Stopped'), Listening: t('监听中', 'Listening'),
     Bound: t('已绑定', 'Bound') + ' · ' + status.activeTunnels + t(' 条隧道', ' tunnels'),
     Degraded: t('上游异常', 'Upstream error'), Failed: t('启动失败', 'Start failed')
   }[status.bindingState]
-  useEffect(() => setMode(direct ? 'BridgeDirect' : 'BridgeProxy'), [activeProfileId])
+  useEffect(() => setMode(direct && !split ? 'BridgeDirect' : 'BridgeProxy'), [activeProfileId, split])
   const errors: Record<string, string> = {
     YL1001: t(
-      '请检查输入。更改代理地址或协议后，请重新输入或清除凭据。',
-      'Check fields. Re-enter or clear credentials after changing the endpoint.',
+      '请检查输入与规则引用。更改代理地址或协议后，请重新输入或清除凭据。',
+      'Check fields and rule references. Re-enter or clear credentials after changing the endpoint.',
     ),
     YL3002: t('不支持该协议', 'Unsupported protocol'),
     YL3010: t('HTTP 407 认证失败', 'HTTP 407 authentication failed'),
@@ -110,6 +126,8 @@ function Console() {
     YL3012: t('上游不可达或协议失败', 'Upstream unreachable or protocol failed'),
     YL3013: t('缺少凭据', 'Missing credentials'),
     YL3014: t('TLS 证书验证失败', 'TLS certificate rejected'),
+    YL3016: t('分流规则已拒绝连接','Connection rejected by rule'),
+    YL4002: t('全局快捷键冲突，请释放占用后重试。','Global shortcut unavailable. Free the shortcut and retry.'),
     YL3015: t('已阻止代理回环', 'Proxy loop blocked'),
     YL3003: t('未找到可用入口，请检查应用管理。', 'No usable entry. Check Apps.'),
     YL3004: t('操作超时', 'Operation timed out'),
@@ -145,6 +163,7 @@ function Console() {
     void run(async () => {
       const init = await rpc('system.getBootstrap')
       update(init.config)
+      if (init.hotkeyConflict) { flagConflict(true); fail('YL4002') }
       setStatus(init.bridge)
       await discover()
     })
@@ -157,6 +176,15 @@ function Console() {
       const tick = generation.current
       try {
         const s = await rpc('bridge.status')
+        if (page === 1) {
+          const h = await rpc('failover.health')
+          if (!disposed) track(h)
+        }
+        if (page === 0) {
+          const c = await rpc('bridge.connections')
+          const last = [...c.active,...c.recent].filter(x=>x.ruleName).sort((a,b)=>b.id-a.id)[0]
+          if (!disposed) setHit(last ? [last.ruleName,last.groupName,last.profileName].filter(Boolean).join(' → ') : '')
+        }
         if (!disposed && tick === generation.current) {
           if (status?.generation !== s.generation) {
             const config = await rpc('settings.get')
@@ -170,7 +198,7 @@ function Console() {
       } finally { pending = false }
     }, 1500)
     return () => { disposed = true; clearInterval(timer) }
-  }, [status?.generation])
+  }, [status?.generation,page])
   useEffect(() => {
     document.documentElement.lang = ui.language
     const system = matchMedia('(prefers-color-scheme: light)')
@@ -197,6 +225,7 @@ function Console() {
     say('')
     edit(undefined)
     document.querySelector('main')?.scrollTo(0, 0)
+    if (i === 1) void run(async()=>track(await rpc('failover.health')))
     if (i === 4) void run(inspect)
     if (i === 3) void run(discover)
   }
@@ -256,8 +285,10 @@ function Console() {
     t('应用管理', 'Apps'),
     t('环境守护', 'Environment'),
     t('设置', 'Settings'),
+    t('分流规则','Rules'),
+    t('网络医生','Diagnostics'),
   ]
-  const icons = [LayoutDashboard, Waypoints, Activity, Boxes, ShieldCheck, Settings2]
+  const icons = [LayoutDashboard, Waypoints, Activity, Boxes, ShieldCheck, Settings2, ListTree, Stethoscope]
   const themes = { Dark: t('深色月夜', 'Dark'), Light: t('浅色月银', 'Light'), System: t('跟随系统', 'System') }
   const personas = { Guardian: t('月玲守护语', 'Guardian'), Professional: t('专业模式', 'Professional') }
   const modes = {
@@ -271,7 +302,7 @@ function Console() {
       '将共享桥切到直连，影响所有经桥新建的连接。',
       'Sets the shared bridge to Direct for all new connections.',
     ),
-    BridgeProxy: direct
+    BridgeProxy: direct && !split
       ? t('当前节点为直连，流量将通过本地桥直连。', 'Direct profile selected. The bridge will connect directly.')
       : phase,
     CleanLaunch: t('移除子进程的四个代理变量。', 'Removes all four proxy variables from the child.'),
@@ -351,6 +382,12 @@ function Console() {
             {binding ?? unknown} {status?.lastErrorCode} · Gen #{status?.generation ?? '—'}
           </span></div>
         </div>
+      </section>
+      <section className="strip row">
+        <div className="grow"><h3>{t('已启用规则','Enabled rules')} · {status?.enabledRules ?? '—'}</h3>
+          <p>{t('最近命中','Latest match')} · {hit || '—'}</p></div>
+        <button onClick={()=>navigate(6)}><ListTree/>{nav[6]}</button>
+        <button className="primary" onClick={()=>{navigate(7);start(activeProfileId)}}><Stethoscope/>{t('一键体检','Run checks')}</button>
       </section>
       {!!status?.oldGenerationTunnels && <section className="strip row warn">
         {status.oldGenerationTunnels} {t('条连接仍使用旧出口', 'tunnels still use the previous route')}
@@ -433,7 +470,7 @@ function Console() {
       <section className="strip row">
         {badge}
         <p>
-          {t('本应用 HKCU 写入次数', 'App HKCU writes')} · {env?.hkcuWrites ?? 0}
+          {t('启动与切换不写入 HKCU','Launch and switching leave HKCU unchanged')}
         </p>
         <button className="link" onClick={() => navigate(4)}>
           {t('查看环境', 'Inspect')}
@@ -536,6 +573,8 @@ function Console() {
             <h2>
               <CircleDot />
               {name(p)}{' '}
+              {p.id!=='direct' && <small className={'tag '+(health[p.id]?.state==='Healthy'?'good':'warn')}>
+                {health[p.id]?.observed ? healthLabels[health[p.id].state] : unknown} {health[p.id]?.error}</small>}
               {p.id === activeProfileId && (
                 <small className="tag">
                   <Check />
@@ -777,7 +816,7 @@ function Console() {
             {t('代理变量快照', 'Proxy snapshot')}
           </h2>
           <span className="tag good">
-            {t('本应用 HKCU 写入次数', 'App HKCU writes')} · {env?.hkcuWrites ?? '—'}
+            {check}
           </span>
         </div>
         <table>
@@ -812,6 +851,8 @@ function Console() {
           {t('仅检查存在性', 'Existence only')}
         </p>
       </section>
+      <Findings env={env} t={t}/>
+      <Recovery {...panel} inspect={inspect}/>
       <section className="card compact stack">
         <div className="row">
           <h2>
@@ -896,7 +937,20 @@ function Console() {
             onChange={(e) => prefs({ minimizeToTrayOnClose: e.target.checked })}
           />
         </label>
+        <label className="row line">
+          {t('全局快捷键','Global shortcuts')}
+          <input type="checkbox" checked={config.settings.hotkeys.enabled} onChange={e=>{
+            const hotkeys = {...config.settings.hotkeys,enabled:e.target.checked}
+            void run(async()=>{
+              update(await rpc('settings.update',{...ui,hotkeys}))
+              flagConflict(false)
+            })
+          }}/>
+        </label>
+        {hotkeyConflict && <p className="warn">YL4002 · {errors.YL4002}</p>}
+        <p>{config.settings.hotkeys.toggleWindow} · {t('显示或隐藏窗口','Show or hide window')}　{config.settings.hotkeys.toggleBridge} · {t('启停代理桥，停止将断开连接','Toggle bridge. Stopping disconnects tunnels.')}</p>
         <div className="actions line">
+          <button onClick={()=>run(async()=>{await rpc('shell.openLogsDir')})}><FolderOpen/>{t('日志目录','Logs')}</button>
           <button
             onClick={() =>
               run(async () => {
@@ -924,7 +978,7 @@ function Console() {
         <div className="stack compact">
           <h2>
             <img alt="" width="35" src="/yueling-avatar.png" />
-            {t('关于月玲灵枢', 'About YueLing Relay')} · v0.7.0 · Phase 2
+            {t('关于月玲灵枢', 'About YueLing Relay')} · v1.0.0
           </h2>
           <p>MIT © YueLing Relay Contributors</p>
           <p>{t('开源致谢', 'Acknowledgements')} · Codex Proxy Switcher Win · React · Tailwind CSS · Lucide</p>
@@ -985,7 +1039,8 @@ function Console() {
       </header>
       <aside>
         <div className="caption">{t('工作台', 'Workspace')}</div>
-        {nav.map((n, i) => {
+        {[0,1,2,6,7,3,4,5].map(i => {
+          const n = nav[i]
           const Icon = icons[i]
           return (
             <button disabled={busy} key={i} className={page === i ? 'current' : ''} onClick={() => navigate(i)}>
@@ -996,7 +1051,7 @@ function Console() {
         })}
         <div className="foot">
           <Orbit />
-          v0.7.0 <span>·</span> Phase 2
+          v1.0.0
         </div>
       </aside>
       <main>
@@ -1019,7 +1074,8 @@ function Console() {
             </div>
           )}
           {[overview, nodes, <MonitorPage status={status} t={t} reconnect={reconnect}
-            close={id => run(async () => setStatus((await rpc('bridge.closeConnection', { id })).bridge))} />, apps, environment, settings][page]}
+            close={id => run(async () => setStatus((await rpc('bridge.closeConnection', { id })).bridge))} />, apps, environment, settings, <Rules {...panel}/>,
+            <Doctor {...panel} report={report} start={start}/>][page]}
         </fieldset>
       </main>
       {busy && <div className="progress" />}

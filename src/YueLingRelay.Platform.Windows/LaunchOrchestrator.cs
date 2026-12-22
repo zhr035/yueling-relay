@@ -69,8 +69,8 @@ public sealed class LaunchOrchestrator(IProxyBridge bridge, IProcessLauncher lau
         IPEndPoint? endpoint = null;
         if (mode is LaunchMode.BridgeDirect or LaunchMode.BridgeProxy)
         {
-            if (bridge.Status.ActiveProfileId != route.Id || bridge.Status.ActiveProtocol != route.Protocol)
-                await bridge.SwitchRouteAsync(route.ToRoute(), SwitchMode.Graceful, ct);
+            if (settings.Rules.Length > 0 || bridge.Status.ActiveProfileId != route.Id || bridge.Status.ActiveProtocol != route.Protocol)
+                await bridge.SwitchRouteAsync(mode == LaunchMode.BridgeProxy ? settings.Snapshot() : route.ToRoute(), SwitchMode.Graceful, ct);
             await bridge.StartAsync(ct);
             endpoint = IPEndPoint.Parse(bridge.Status.Address!);
         }

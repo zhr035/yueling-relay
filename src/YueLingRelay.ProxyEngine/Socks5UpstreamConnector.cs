@@ -12,10 +12,12 @@ public sealed class Socks5UpstreamConnector(ICredentialProvider? provider = null
     {
         if (route.Profile.Protocol != ProxyProtocol.Socks5) throw new ProxyException(ErrorCode.YL3002);
         var credential = await Transport.CredentialAsync(provider, route, ProxyAuthType.UsernamePassword, ct);
-        var connection = await Transport.OpenAsync(route.Profile.Host!, route.Profile.Port, listener, ct);
+        var connection = await Transport.OpenAsync(route.Profile.Host!, route.Profile.Port, listener, ct, target?.Stage);
         try
         {
-            await NegotiateAsync(connection.Stream, credential, ct);
+            target?.Stage?.Invoke(DiagnosticLayer.ProxyHandshake);
+            await NegotiateAsync(connection.Stream, credential, ct, target?.Stage);
+            target?.Stage?.Invoke(DiagnosticLayer.TunnelConnect);
             if (target != null) await TunnelAsync(connection.Stream, target, route.DnsMode, listener, ct);
             return connection;
         }
@@ -26,13 +28,15 @@ public sealed class Socks5UpstreamConnector(ICredentialProvider? provider = null
         }
     }
 
-    private static async Task NegotiateAsync(Stream stream, ProxyCredential? credential, CancellationToken ct)
+    private static async Task NegotiateAsync(Stream stream, ProxyCredential? credential, CancellationToken ct, Action<DiagnosticLayer>? stage)
     {
         byte method = credential == null ? (byte)0 : (byte)2;
         var reply = new byte[2];
         await stream.WriteAsync(new byte[] { 5, 1, method }, ct);
         await stream.ReadExactlyAsync(reply, ct);
-        if (reply[0] != 5 || reply[1] != method) throw new ProxyException(ErrorCode.YL3011, HandshakeStage.Auth);
+        if (reply[0] != 5) throw new ProxyException(ErrorCode.YL3012);
+        stage?.Invoke(DiagnosticLayer.ProxyAuth);
+        if (reply[1] != method) throw new ProxyException(ErrorCode.YL3011, HandshakeStage.Auth);
         if (credential == null) return;
         var user = Encoding.UTF8.GetBytes(credential.Username);
         var password = Encoding.UTF8.GetBytes(credential.Password);

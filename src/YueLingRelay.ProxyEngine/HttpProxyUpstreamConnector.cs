@@ -16,9 +16,10 @@ public sealed class HttpProxyUpstreamConnector(ICredentialProvider? provider = n
         var proxy = route.Profile;
         if (proxy.Protocol is not (ProxyProtocol.Http or ProxyProtocol.Https)) throw new ProxyException(ErrorCode.YL3002);
         var credential = await Transport.CredentialAsync(provider, route, ProxyAuthType.Basic, ct);
-        var connection = await Transport.OpenAsync(proxy.Host!, proxy.Port, listener, ct);
+        var connection = await Transport.OpenAsync(proxy.Host!, proxy.Port, listener, ct, target?.Stage);
         try
         {
+            target?.Stage?.Invoke(DiagnosticLayer.ProxyHandshake);
             if (proxy.Protocol == ProxyProtocol.Https)
             {
                 var tls = new SslStream(connection.Stream, false, validation);
@@ -28,6 +29,7 @@ public sealed class HttpProxyUpstreamConnector(ICredentialProvider? provider = n
                 catch (IOException) { throw new ProxyException(ErrorCode.YL3012, HandshakeStage.Tls); }
             }
 
+            target?.Stage?.Invoke(DiagnosticLayer.ProxyAuth);
             var stream = connection.Stream;
             if (target?.AbsoluteHeader != null)
                 await stream.WriteAsync(target.AbsoluteHeader, ct);
@@ -50,6 +52,7 @@ public sealed class HttpProxyUpstreamConnector(ICredentialProvider? provider = n
 
             if (target?.AbsoluteHeader == null)
             {
+                target?.Stage?.Invoke(DiagnosticLayer.TunnelConnect);
                 var response = await ResponseAsync(stream, ct);
                 if (response.Status is < 200 or >= 300) throw new ProxyException(ErrorCode.YL3012);
                 connection.Prefix = response.Prefix;
@@ -66,7 +69,7 @@ public sealed class HttpProxyUpstreamConnector(ICredentialProvider? provider = n
     private static string Authority(string host, int port) => host.Contains(':') ? $"[{host}]:{port}" : $"{host}:{port}";
 
     internal static async Task<(int Status, ReadOnlyMemory<byte> Header, ReadOnlyMemory<byte> Prefix)> ResponseAsync(
-        Stream stream, CancellationToken ct)
+        Stream stream, CancellationToken ct, bool proxy = true)
     {
         try
         {
@@ -75,7 +78,7 @@ public sealed class HttpProxyUpstreamConnector(ICredentialProvider? provider = n
             if (line.Length < 2 || line[0] is not ("HTTP/1.0" or "HTTP/1.1") || line[1].Length != 3 ||
                 !int.TryParse(line[1], NumberStyles.None, CultureInfo.InvariantCulture, out int status))
                 throw new ProxyException(ErrorCode.YL3012);
-            if (status == 407) throw new ProxyException(ErrorCode.YL3010, HandshakeStage.Auth);
+            if (proxy && status == 407) throw new ProxyException(ErrorCode.YL3010, HandshakeStage.Auth);
             return (status, header, prefix);
         }
         catch (InvalidDataException) { throw new ProxyException(ErrorCode.YL3012); }

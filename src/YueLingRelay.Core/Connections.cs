@@ -34,7 +34,7 @@ public sealed class ProxyException(ErrorCode code, HandshakeStage stage = Handsh
 public sealed record HandshakeResult(bool Success, long LatencyMs, HandshakeStage Stage, ErrorCode? ErrorCode, string Detail);
 public sealed record ConnectionRecord(long Id, long Generation, string ProfileId, string ProfileName, string Method,
     string TargetHost, int TargetPort, DateTimeOffset StartedAtUtc, DateTimeOffset? EndedAtUtc, long BytesSent,
-    long BytesReceived, ConnectionState State, ErrorCode? ErrorCode, string? Summary);
+    long BytesReceived, ConnectionState State, ErrorCode? ErrorCode, string? Summary, string? RuleName = null, string? GroupName = null);
 public sealed record BridgeConnectionsSnapshot(long CurrentGeneration, int ActiveCount, int OldGenerationCount,
     long TotalBytesSent, long TotalBytesReceived, ConnectionRecord[] Active, ConnectionRecord[] Recent);
 public sealed record SwitchResult(long Generation, string ActiveProfileId, int RemainingOldConnections, int ClosedOldConnections);

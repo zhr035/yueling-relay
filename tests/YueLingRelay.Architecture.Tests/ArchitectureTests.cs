@@ -6,9 +6,28 @@ public sealed class ArchitectureTests
     public void CoreIsPortable()
     {
         foreach (var assembly in new[] { typeof(RouteSnapshot).Assembly, typeof(YueLingRelay.ProxyEngine.LoopbackProxyBridge).Assembly })
+        {
+            Assert.Equal(".NETCoreApp,Version=v10.0", assembly.GetCustomAttributes(false)
+                .OfType<System.Runtime.Versioning.TargetFrameworkAttribute>().Single().FrameworkName);
             Assert.DoesNotContain(assembly.GetReferencedAssemblies(), a =>
-                new[] { "Windows", "ProtectedData", "DPAPI", "Presentation", "WebView2", "WPF", "WinForms" }.Any(n =>
+                new[] { "Windows", "Microsoft.Win32.Registry", "Desktop", "ProtectedData", "DPAPI", "Presentation", "WebView2", "WPF", "WinForms" }.Any(n =>
                     a.Name!.Contains(n, StringComparison.OrdinalIgnoreCase)));
+        }
+    }
+
+    [Fact]
+    public void TestsUseIsolatedEnvironment()
+    {
+        var root = new DirectoryInfo(AppContext.BaseDirectory);
+        while (!File.Exists(Path.Combine(root.FullName, "YueLingRelay.slnx")))
+            root = root.Parent ?? throw new DirectoryNotFoundException();
+        foreach (var path in Directory.EnumerateFiles(Path.Combine(root.FullName, "tests", "YueLingRelay.Platform.Tests"), "*.cs"))
+        {
+            string text = File.ReadAllText(path);
+            Assert.DoesNotContain("Registry.CurrentUser", text);
+            Assert.DoesNotContain("new WindowsEnvironmentInspector()", text);
+            Assert.DoesNotContain("TransactionalEnvironmentRepairer.Create(", text);
+        }
     }
 
     [Fact]
@@ -23,8 +42,11 @@ public sealed class ArchitectureTests
         foreach (string file in files)
         {
             string source = System.Text.RegularExpressions.Regex.Replace(File.ReadAllText(file), @"\s+", "");
+            if (Path.GetFileName(file) != "TransactionalEnvironmentRepairer.cs")
+                foreach (var forbidden in new[] { ".SetValue(", ".DeleteValue(", "writable:true", "OpenSubKey(\"Environment\",true" })
+                    Assert.DoesNotContain(forbidden, source, StringComparison.OrdinalIgnoreCase);
             foreach (string banned in new[] { "EnvironmentVariableTarget.User", "EnvironmentVariableTarget.Machine",
-                "SendMessageTimeout", "WM_SETTINGCHANGE", "SetEnvironmentVariable(", "GetProcessesByName(", ".Kill(", "setx", "RegSetValue", "CreateSubKey(", "WaitForExit()", "netsh", "route.exe", "Registry.SetValue(", ".SetValue(", "WinInet.dll", "WinHttp.dll" })
+                "SendMessageTimeout", "WM_SETTINGCHANGE", "SetEnvironmentVariable(", "GetProcessesByName(", ".Kill(", "setx", "RegSetValue", "CreateSubKey(", "WaitForExit()", "netsh", "route.exe", "Registry.SetValue(", "WinInet.dll", "WinHttp.dll" })
                 Assert.DoesNotContain(banned, source, StringComparison.OrdinalIgnoreCase);
         }
     }

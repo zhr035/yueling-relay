@@ -25,6 +25,8 @@ public enum ErrorCode
     YL3013 = 3013, // Missing credentials
     YL3014 = 3014, // TLS validation
     YL3015 = 3015, // Recursive route
+    YL3016 = 3016, // Rejected by rule
+    YL4002 = 4002, // Hotkey unavailable
     YL3999 = 3999  // Unexpected host failure
 }
 
@@ -48,6 +50,9 @@ public sealed record RouteSnapshot(ProxyProfile Profile, long Generation = 0, st
     string ProfileName = "Direct", ProxyAuthType AuthType = ProxyAuthType.None, DnsMode DnsMode = DnsMode.Remote)
 {
     public ProxyProfile Profile { get; } = Profile ?? throw new ArgumentNullException(nameof(Profile));
+    public Profile[] Profiles { get; init; } = [];
+    public RoutingRule[] Rules { get; init; } = [];
+    public FailoverGroup[] FailoverGroups { get; init; } = [];
     public RouteMode Mode => Profile.Protocol == ProxyProtocol.Direct ? RouteMode.Direct : RouteMode.Proxy;
 }
 
@@ -66,9 +71,9 @@ public sealed record AppInstallation(InstallationKind Kind, string Executable, L
 public sealed record DiscoveryResult(IReadOnlyList<AppInstallation> Installations, bool CliConfigExists, bool LegacyConfigExists);
 public sealed record BridgeStatus(string? Address, int ActiveTunnels, long TotalConnections, string? LastConnection,
     long Generation, string ActiveProfileId, string ActiveProfileName, ProxyProtocol ActiveProtocol,
-    int OldGenerationTunnels, long BytesSent, long BytesReceived, BindingState BindingState, ErrorCode? LastErrorCode);
+    int OldGenerationTunnels, long BytesSent, long BytesReceived, BindingState BindingState, ErrorCode? LastErrorCode, int EnabledRules = 0);
 public sealed record ProxyKeyState(string Key, bool Present, string? Hash);
-public sealed record EnvironmentSnapshot(ProxyKeyState[] Process, ProxyKeyState[] User, int HkcuWrites = 0);
+public sealed record EnvironmentSnapshot(ProxyKeyState[] Process, ProxyKeyState[] User, int HkcuWrites = 0, EnvironmentFinding[]? Findings = null);
 public sealed record LaunchRequest(string Executable, LaunchMode Mode, IPEndPoint? Bridge, TimeSpan Timeout,
     bool CaptureUntilExit = false, string? WorkingDirectory = null, string? CliPath = null);
 public sealed record LaunchResult(int Pid, int? ExitCode, string Stdout, string Stderr);

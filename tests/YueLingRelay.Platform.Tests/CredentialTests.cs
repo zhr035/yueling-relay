@@ -65,7 +65,7 @@ public sealed class CredentialTests : IDisposable
         var store = new AtomicSettingsStore(temp.FullName);
         var secrets = new DpapiCredentialStore(Path.Combine(temp.FullName, "secrets"));
         await using var bridge = new LoopbackProxyBridge(connector: new CompositeUpstreamConnector(secrets));
-        var host = new HostBridge(bridge, new InstallationDiscovery(), new WindowsEnvironmentInspector(), store, credentials: secrets);
+        var host = new HostBridge(bridge, new InstallationDiscovery(), new WindowsEnvironmentInspector(new MemoryEnvironment()), store, credentials: secrets);
         using var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
         var port = ((IPEndPoint)listener.LocalEndpoint).Port;

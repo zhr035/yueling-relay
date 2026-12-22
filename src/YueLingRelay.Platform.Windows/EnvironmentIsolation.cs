@@ -30,16 +30,49 @@ public static class ChildEnvironmentBuilder
     }
 }
 
-public sealed class WindowsEnvironmentInspector : IEnvironmentInspector
+public sealed class WindowsEnvironmentInspector(IUserEnvironmentStore? backend = null) : IEnvironmentInspector
 {
     public Task<EnvironmentSnapshot> InspectAsync(CancellationToken cancellationToken = default) => Task.Run(() =>
     {
-        using var user = Registry.CurrentUser.OpenSubKey("Environment", writable: false);
+        var store = backend ?? new RegistryEnvironmentBackend();
         var keys = ChildEnvironmentBuilder.Keys;
-        return new EnvironmentSnapshot(
-            keys.Select(key => State(key, Environment.GetEnvironmentVariable(key))).ToArray(),
-            keys.Select(key => State(key, user?.GetValue(key, null, RegistryValueOptions.DoNotExpandEnvironmentNames))).ToArray());
+        var process = keys.Select(key => State(key, Environment.GetEnvironmentVariable(key))).ToArray();
+        var user = keys.Select(key => State(key, store.Read(key)?.Value)).ToArray();
+        List<EnvironmentFinding> findings = [];
+        if (backend == null)
+        {
+            var listeners = System.Net.NetworkInformation.IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners();
+            using var machine = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\Session Manager\Environment", false);
+            using var inet = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Internet Settings", false);
+            foreach (var name in keys)
+            {
+                string? first = store.Read(name)?.Value;
+                string? second = machine?.GetValue(name, null, RegistryValueOptions.DoNotExpandEnvironmentNames) as string;
+                bool differs = first != null && second != null && first != second;
+                findings.Add(new("HKCU", name, Inspect(first, listeners, name == "NO_PROXY"), differs));
+                findings.Add(new("HKLM", name, Inspect(second, listeners, name == "NO_PROXY"), differs));
+            }
+            string? server = inet?.GetValue("ProxyEnable") is 1 ? inet.GetValue("ProxyServer") as string : null;
+            foreach (var value in server?.Split(';', StringSplitOptions.RemoveEmptyEntries) ?? [""])
+            {
+                var address = value.Split('=', 2)[^1];
+                var userProxy = store.Read("HTTPS_PROXY")?.Value ?? store.Read("HTTP_PROXY")?.Value;
+                findings.Add(new("WinINET", "ProxyServer", Inspect(address, listeners),
+                    userProxy != null && address.Length > 0 && !userProxy.EndsWith(address, StringComparison.OrdinalIgnoreCase)));
+            }
+        }
+        return new EnvironmentSnapshot(process, user, Findings: [.. findings]);
     }, cancellationToken);
+
+    public static string Inspect(string? value, IPEndPoint[] listeners, bool exclusions = false)
+    {
+        if (string.IsNullOrEmpty(value)) return "Unset";
+        if (exclusions) return "Present";
+        if (!Uri.TryCreate(value.Contains("://") ? value : "http://" + value, UriKind.Absolute, out var uri)) return "Unknown";
+        if (!uri.IsLoopback) return "Present";
+        return listeners.Any(ep => ep.Port == uri.Port && (IPAddress.IsLoopback(ep.Address) ||
+            ep.Address.Equals(IPAddress.Any) || ep.Address.Equals(IPAddress.IPv6Any))) ? "Listening" : "NoListener";
+    }
 
     private static ProxyKeyState State(string key, object? value)
     {

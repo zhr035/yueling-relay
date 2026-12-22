@@ -19,7 +19,8 @@ public interface IDesktopActions
 
 public sealed class HostBridge(IProxyBridge bridge, IInstallationDiscovery discovery, IEnvironmentInspector inspector,
     AtomicSettingsStore? store = null, IDesktopActions? desktop = null, LegacyUpstreamImporter? legacy = null,
-    ICredentialStore? credentials = null, UpstreamHandshakeTester? tester = null)
+    ICredentialStore? credentials = null, UpstreamHandshakeTester? tester = null, string? root = null,
+    Func<Hotkeys, Task>? applyHotkeys = null, TransactionalEnvironmentRepairer? repairer = null)
 {
     private static readonly JsonSerializerOptions Json = new()
     {
@@ -36,6 +37,21 @@ public sealed class HostBridge(IProxyBridge bridge, IInstallationDiscovery disco
     private LegacyPreview[] previews = [];
     private string? picked;
     private IDesktopActions Desktop => desktop ?? throw new InvalidOperationException();
+
+    private string Root => root ?? Store.DirectoryPath;
+    private RedactingLogStore Logs => new(Path.Combine(Root, "logs"));
+    private TransactionalEnvironmentRepairer Repairer => repairer ?? throw new NotSupportedException();
+    private ProfileHealthTracker? Health => (bridge as LoopbackProxyBridge)?.Health;
+    private volatile DiagnosticReport? latest;
+    private RepairPreview[] preview = [];
+    public bool HotkeyConflict { get; set; }
+
+    private sealed record UpdatePreferences(Theme Theme, string Language, PersonaMode PersonaMode,
+        bool MinimizeToTrayOnClose, Hotkeys? Hotkeys = null);
+    private sealed record KeyboardPreferences(Hotkeys Hotkeys);
+    private sealed record ApplyRepair(RepairPreview[] Selected, bool Confirmed);
+    private sealed record UndoRepair(Guid TxId, bool Confirmed);
+    private sealed record Preset(string ProxyTargetId);
 
     private sealed record Toggle(bool Enabled);
     private sealed record Activate(string Id, SwitchMode SwitchMode = SwitchMode.Graceful);
@@ -68,10 +84,10 @@ public sealed class HostBridge(IProxyBridge bridge, IInstallationDiscovery disco
             request = JsonSerializer.Deserialize<HostRpcRequest>(message, Json);
             if (request is not { Jsonrpc: "2.0", Method.Length: > 0, Id: > 0 }) throw new JsonException();
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
-            deadline.CancelAfter(TimeSpan.FromSeconds(request.Method == "discovery.pickExecutable" ? 180 : 15));
+            deadline.CancelAfter(TimeSpan.FromSeconds(request.Method == "discovery.pickExecutable" ? 180 : request.Method == "diagnostics.run" ? 60 : 15));
             var ct = deadline.Token;
             object value;
-            if (request.Method is "bridge.connections" or "profiles.testHandshake" or "bridge.closeConnection" or "bridge.reconnectOld")
+            if (request.Method is "diagnostics.run" or "bridge.connections" or "profiles.testHandshake" or "bridge.closeConnection" or "bridge.reconnectOld")
                 value = await ExecuteAsync(request, ct);
             else if (request.Method == "bridge.status")
             {
@@ -84,6 +100,16 @@ public sealed class HostBridge(IProxyBridge bridge, IInstallationDiscovery disco
                 try { value = await ExecuteAsync(request, ct); }
                 finally { operations.Release(); }
             }
+            if (request.Method is not ("bridge.connections" or "bridge.status" or "settings.get" or "logs.recent" or "failover.health"))
+                Logs.Append(value switch
+                {
+                    RepairSummary tx => $"{request.Method} {tx.State} conflicts={tx.Conflicts.Length}",
+                    HandshakeResult handshake => $"{request.Method} {handshake.Detail}",
+                    DiagnosticReport report => $"{request.Method} {report.BindingState} " +
+                        string.Join(" ", report.Endpoints.SelectMany(e => e.Steps).Where(s => s.State is
+                            DiagnosticState.Warning or DiagnosticState.Failed).Select(s => $"{s.Layer}/{s.Detail}")),
+                    _ => request.Method + " OK"
+                });
             return JsonSerializer.Serialize(new HostRpcResponse<object>(request.Id, value), Json);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
@@ -107,6 +133,7 @@ public sealed class HostBridge(IProxyBridge bridge, IInstallationDiscovery disco
                     _ => ErrorCode.YL3999
                 }
             };
+            Logs.Append(error.ToString());
             return Fail(request?.Id, -32603, error, "Host operation failed");
         }
     }
@@ -149,6 +176,14 @@ public sealed class HostBridge(IProxyBridge bridge, IInstallationDiscovery disco
             case "env.inspect": Empty(p); return await inspector.InspectAsync(ct).WaitAsync(ct);
             case "window.hideToTray": Empty(p); await Desktop.HideAsync(ct); return true;
             case "launch.createShortcut": Empty(p); Desktop.CreateShortcut(); return true;
+            case "logs.recent": Empty(p); return Logs.Recent();
+            case "shell.openLogsDir":
+            case "shell.openReportsDir":
+                Empty(p);
+                var folder = Path.Combine(Root, request.Method == "shell.openLogsDir" ? "logs" : "reports");
+                Directory.CreateDirectory(folder);
+                Desktop.OpenFolder(folder);
+                return true;
             case "shell.openConfigDir":
                 Empty(p);
                 Directory.CreateDirectory(Store.DirectoryPath);
@@ -157,6 +192,12 @@ public sealed class HostBridge(IProxyBridge bridge, IInstallationDiscovery disco
         }
         var result = await Store.GetAsync(ct);
         var settings = result.Settings;
+        async Task<SettingsResult> Publish(RelaySettings next)
+        {
+            var saved = await Change(_ => next);
+            await bridge.SwitchRouteAsync(saved.Settings.Snapshot(), SwitchMode.Graceful);
+            return saved;
+        }
         Profile Find()
         {
             var id = Args<ById>("id").Id;
@@ -164,11 +205,66 @@ public sealed class HostBridge(IProxyBridge bridge, IInstallationDiscovery disco
         }
         switch (request.Method)
         {
-            case "system.getBootstrap": Empty(p); return new { app = "YueLing Relay", bridge = bridge.Status, config = result };
+            case "system.getBootstrap": Empty(p); return new { app = "YueLing Relay", bridge = bridge.Status, config = result, hotkeyConflict = HotkeyConflict };
             case "settings.get": Empty(p); return result;
             case "settings.update":
-                var ui = Args<UiPreferences>("theme", "language", "personaMode", "minimizeToTrayOnClose");
-                return await Change(s => s with { UiPreferences = ui });
+                var ui = settings.UiPreferences;
+                var args = p.ValueKind == JsonValueKind.Object && !p.TryGetProperty("theme", out _)
+                    ? new UpdatePreferences(ui.Theme, ui.Language, ui.PersonaMode, ui.MinimizeToTrayOnClose,
+                        Args<KeyboardPreferences>("hotkeys").Hotkeys)
+                    : Args<UpdatePreferences>("theme", "language", "personaMode", "minimizeToTrayOnClose");
+                var updated = settings with { UiPreferences = new(args.Theme, args.Language, args.PersonaMode,
+                    args.MinimizeToTrayOnClose), Hotkeys = args.Hotkeys ?? settings.Hotkeys };
+                updated.Validate();
+                if (args.Hotkeys == null) return await Change(_ => updated);
+                if (applyHotkeys == null) throw new ProxyException(ErrorCode.YL4002);
+                await applyHotkeys(updated.Hotkeys);
+                try
+                {
+                    var saved = await Change(_ => updated);
+                    HotkeyConflict = false;
+                    return saved;
+                }
+                catch { await applyHotkeys(settings.Hotkeys); throw; }
+            case "rules.list": Empty(p); return settings.Rules.OrderBy(r => r.Priority);
+            case "rules.save":
+                var rule = Args<RoutingRule>("id", "name", "enabled", "priority", "matchType", "pattern", "action");
+                return await Publish(settings with { Rules = [.. settings.Rules.Where(r => r.Id != rule.Id), rule] });
+            case "rules.delete":
+                var ruleId = Args<ById>("id").Id;
+                return await Publish(settings with { Rules = [.. settings.Rules.Where(r => r.Id != ruleId)] });
+            case "rules.applyPreset":
+                var preset = Args<Preset>("proxyTargetId");
+                return await Publish(settings with { Rules = RoutingRulePresets.CreateOpenAiSplitRules(preset.ProxyTargetId) });
+            case "failover.list": Empty(p); return settings.FailoverGroups;
+            case "failover.save":
+                var group = Args<FailoverGroup>("id", "name", "profileIds");
+                return await Publish(settings with { FailoverGroups = [.. settings.FailoverGroups.Where(g => g.Id != group.Id), group] });
+            case "failover.delete":
+                var groupId = Args<ById>("id").Id;
+                return await Publish(settings with { FailoverGroups = [.. settings.FailoverGroups.Where(g => g.Id != groupId)] });
+            case "failover.health":
+                Empty(p);
+                return settings.Profiles.ToDictionary(x => x.Id, x => Health?.Get(x.Id) ?? new ProfileHealth(HealthState.Healthy));
+            case "diagnostics.run":
+                var diagnostics = await new NetworkDoctor(secrets, inspector).RunAsync(Find(), bridge.Status, ct: ct);
+                return latest = diagnostics;
+            case "diagnostics.exportReport":
+                Empty(p);
+                return await new DiagnosticReportExporter(Path.Combine(Root, "reports"), Logs).ExportAsync(settings,
+                    bridge.Status, await ScanAsync(settings, ct), latest, await inspector.InspectAsync(ct),
+                    bridge.GetConnectionsSnapshot(), ct);
+            case "env.repairPreview": Empty(p); return preview = await Repairer.PreviewAsync(ct);
+            case "env.repairApply":
+                var repair = Args<ApplyRepair>("selected", "confirmed");
+                if (!repair.Confirmed || repair.Selected.Any(x => !preview.Contains(x))) throw new JsonException();
+                preview = [];
+                return await Repairer.ApplyAsync(repair.Selected, ct);
+            case "env.repairTransactions": Empty(p); return await Repairer.ListTransactionsAsync(ct);
+            case "env.repairRollback":
+                var undo = Args<UndoRepair>("txId", "confirmed");
+                if (!undo.Confirmed) throw new JsonException();
+                return await Repairer.RollbackAsync(undo.TxId, ct);
             case "profiles.list": Empty(p); return settings.Profiles;
             case "profiles.save":
                 return await SaveAsync(Args<SaveProfile>("id", "name", "protocol", "host", "port", "notes"), settings, ct);
@@ -178,21 +274,23 @@ public sealed class HostBridge(IProxyBridge bridge, IInstallationDiscovery disco
                 var deleted = await PersistAsync(settings with { Profiles = [.. settings.Profiles.Where(o => o != remove)],
                     ActiveProfileId = settings.ActiveProfileId == remove.Id ? "direct" : settings.ActiveProfileId },
                     remove.Id, null, ct);
-                if (settings.ActiveProfileId == remove.Id)
-                    await bridge.SwitchRouteAsync(Profile.Direct.ToRoute(), SwitchMode.Graceful);
+                Health?.Reset(remove.Id);
+                await bridge.SwitchRouteAsync(deleted.Settings.Snapshot(), SwitchMode.Graceful);
                 return deleted;
             case "profiles.activate":
                 var activation = Args<Activate>("id");
                 var active = settings.Profiles.SingleOrDefault(x => x.Id == activation.Id) ?? throw new JsonException();
                 if (!Enum.IsDefined(activation.SwitchMode)) throw new JsonException();
                 var config = await Change(s => s with { ActiveProfileId = active.Id });
-                var switched = await bridge.SwitchRouteAsync(active.ToRoute(), activation.SwitchMode);
+                var switched = await bridge.SwitchRouteAsync(config.Settings.Snapshot(), activation.SwitchMode);
                 return new { config, switchResult = switched, bridge = bridge.Status };
             case "profiles.testHandshake":
                 var profile = Find();
                 if (profile.Protocol == ProxyProtocol.Direct) throw new JsonException();
                 var probe = tester ?? new UpstreamHandshakeTester(new CompositeUpstreamConnector(secrets));
-                return await probe.TestAsync(profile, IPEndPoint.TryParse(bridge.Status.Address ?? "", out var local) ? local : null, ct);
+                var handshake = await probe.TestAsync(profile, IPEndPoint.TryParse(bridge.Status.Address ?? "", out var local) ? local : null, ct);
+                Health?.Report(profile.Id, handshake.ErrorCode);
+                return handshake;
             case "profiles.testTcp":
                 var test = Find();
                 if (test.Protocol == ProxyProtocol.Direct) throw new JsonException();
@@ -202,9 +300,9 @@ public sealed class HostBridge(IProxyBridge bridge, IInstallationDiscovery disco
             case "legacy.preview": Empty(p); return previews = await importer.PreviewAsync(ct);
             case "legacy.import":
                 var source = Args<BySource>("source").Source;
-                var preview = previews.FirstOrDefault(v => v.Source == source && (v.Profile != null || v.CodexExePath != null))
+                var imported = previews.FirstOrDefault(v => v.Source == source && (v.Profile != null || v.CodexExePath != null))
                     ?? throw new JsonException();
-                return await Change(s => LegacyUpstreamImporter.Import(s, preview));
+                return await Publish(LegacyUpstreamImporter.Import(settings, imported));
             case "discovery.scan": Empty(p); return await ScanAsync(settings, ct);
             case "discovery.pickExecutable":
                 Empty(p);
@@ -267,8 +365,8 @@ public sealed class HostBridge(IProxyBridge bridge, IInstallationDiscovery disco
         item = item with { HasCredential = value != null };
         var result = await PersistAsync(settings with { Profiles = [.. settings.Profiles.Where(o => o.Id != item.Id), item] },
             item.Id, value, ct);
-        if (settings.ActiveProfileId == item.Id)
-            await bridge.SwitchRouteAsync(item.ToRoute(), SwitchMode.Graceful);
+        Health?.Reset(item.Id);
+        await bridge.SwitchRouteAsync(result.Settings.Snapshot(), SwitchMode.Graceful);
         return result;
     }
 

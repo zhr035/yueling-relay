@@ -6,7 +6,10 @@ using YueLingRelay.Core;
 
 namespace YueLingRelay.ProxyEngine;
 
-public sealed record Destination(string Host, int Port, byte[]? AbsoluteHeader = null);
+public sealed record Destination(string Host, int Port, byte[]? AbsoluteHeader = null)
+{
+    internal Action<DiagnosticLayer>? Stage { get; init; }
+}
 
 public sealed class UpstreamConnection(TcpClient client) : IDisposable
 {
@@ -52,7 +55,13 @@ internal static class Transport
     {
         if (route.AuthType == ProxyAuthType.None) return null;
         if (route.AuthType != supported) throw new ProxyException(ErrorCode.YL3002);
-        var value = provider == null ? null : await provider.GetAsync(route.ProfileId, ct);
+        ProxyCredential? value;
+        try { value = provider == null ? null : await provider.GetAsync(route.ProfileId, ct); }
+        catch (Exception e) when (e is System.Security.Cryptography.CryptographicException or
+            System.Text.Json.JsonException or IOException or UnauthorizedAccessException)
+        {
+            throw new ProxyException(ErrorCode.YL3013, HandshakeStage.Auth);
+        }
         if (value == null || value.Endpoint != null && value.Endpoint != route.Profile ||
             string.IsNullOrEmpty(value.Username) || string.IsNullOrEmpty(value.Password))
             throw new ProxyException(ErrorCode.YL3013, HandshakeStage.Auth);
@@ -73,12 +82,15 @@ internal static class Transport
         return IPAddress.IsLoopback(address) || address.Equals(IPAddress.Any) || address.Equals(IPAddress.IPv6Any);
     }
 
-    public static async Task<UpstreamConnection> OpenAsync(string host, int port, IPEndPoint listener, CancellationToken ct)
+    public static async Task<UpstreamConnection> OpenAsync(string host, int port, IPEndPoint listener, CancellationToken ct,
+        Action<DiagnosticLayer>? stage = null)
     {
         var client = new TcpClient();
         try
         {
+            stage?.Invoke(DiagnosticLayer.ProxyDns);
             var addresses = await ResolveAsync(host, port, listener, ct);
+            stage?.Invoke(DiagnosticLayer.ProxyTcp);
             await client.ConnectAsync(addresses, port, ct);
             return new(client);
         }

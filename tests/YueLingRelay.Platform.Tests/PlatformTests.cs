@@ -8,22 +8,15 @@ using YueLingRelay.Platform.Windows;
 
 public sealed class PlatformTests(ITestOutputHelper output)
 {
-    private static byte[] RegistrySnapshot()
-    {
-        using var key = Registry.CurrentUser.OpenSubKey("Environment", false);
-        return JsonSerializer.SerializeToUtf8Bytes(key?.GetValueNames().Order().Select(name => new
-        {
-            name, kind = key.GetValueKind(name), value = key.GetValue(name, null, RegistryValueOptions.DoNotExpandEnvironmentNames)
-        }));
-    }
-
     [Theory]
     [InlineData(LaunchMode.CleanLaunch)]
     [InlineData(LaunchMode.BridgeProxy)]
     [InlineData(LaunchMode.BridgeDirect)]
     public async Task EnvironmentProbe(LaunchMode mode)
     {
-        var inspector = new WindowsEnvironmentInspector();
+        var memory = new MemoryEnvironment();
+        var inspector = new WindowsEnvironmentInspector(memory);
+        byte[] RegistrySnapshot() => JsonSerializer.SerializeToUtf8Bytes(memory.Values);
         var registry = RegistrySnapshot();
         var before = await inspector.InspectAsync();
         var parent = Environment.GetEnvironmentVariables();

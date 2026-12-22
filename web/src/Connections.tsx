@@ -68,7 +68,9 @@ export function MonitorPage({ status, t, reconnect, close }: Props) {
           const elapsed = (r.endedAtUtc ? Date.parse(r.endedAtUtc) : Date.now()) - Date.parse(r.startedAtUtc)
           return <tr key={r.id}>
             <td>{r.targetHost.includes(':') ? '[' + r.targetHost + ']' : r.targetHost}:{r.targetPort}<br/><small>{r.method}</small></td>
-            <td>{r.profileName}<br/><span className={'tag ' + (current ? '' : 'warn')}>#{r.generation} {current ? t('当前', 'Current') : t('旧出口', 'Old')}</span></td>
+            <td>{r.profileName}<br/>
+              {r.ruleName && <small className="tag">{r.ruleName}</small>}
+              {r.groupName && <small className="tag">{r.groupName}</small>}<span className={'tag ' + (current ? '' : 'warn')}>#{r.generation} {current ? t('当前', 'Current') : t('旧出口', 'Old')}</span></td>
             <td>↑ {size(r.bytesSent)}<br/>↓ {size(r.bytesReceived)}</td>
             <td>{Math.max(0, elapsed / 1000).toFixed(1)} s</td>
             <td className={r.errorCode ? 'warn' : ''}>{states[r.state]} {r.errorCode}

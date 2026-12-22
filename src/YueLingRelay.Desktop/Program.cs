@@ -40,6 +40,22 @@ public sealed class RelayWindow : Window, IDesktopActions
     private bool drained;
     private bool exiting;
     private TrayService? tray;
+    private HotkeyService? hotkeys;
+
+    private async void ToggleBridge()
+    {
+        if (closing.IsCancellationRequested) return;
+        try
+        {
+            var json = await SendAsync(System.Text.Json.JsonSerializer.Serialize(new
+                { jsonrpc = "2.0", id = 1, method = "bridge.toggle", @params = new { enabled = proxy.Status.Address == null } }));
+            using var reply = System.Text.Json.JsonDocument.Parse(json);
+            if (reply.RootElement.TryGetProperty("error", out var error))
+                System.Diagnostics.Trace.TraceWarning("Hotkey: {0}", error.GetProperty("data"));
+        }
+        catch (OperationCanceledException) when (closing.IsCancellationRequested) { /* shutdown */ }
+        catch (Exception e) { System.Diagnostics.Trace.TraceError("Hotkey: {0}", e.GetType().Name); }
+    }
     private readonly HashSet<Task> pending = [];
 
     public void Restore()
@@ -94,7 +110,9 @@ public sealed class RelayWindow : Window, IDesktopActions
         var connector = new CompositeUpstreamConnector(credentials);
         proxy = new(routes, connector);
         rpc = new(proxy, new InstallationDiscovery(), new WindowsEnvironmentInspector(), new AtomicSettingsStore(Path.Combine(dataRoot, "config")),
-            this, credentials: credentials, tester: new UpstreamHandshakeTester(connector));
+            this, credentials: credentials, tester: new UpstreamHandshakeTester(connector), root: dataRoot,
+            repairer: TransactionalEnvironmentRepairer.Create(dataRoot),
+            applyHotkeys: keys => Dispatcher.InvokeAsync(() => hotkeys!.Apply(keys)).Task);
         Icon = System.Windows.Media.Imaging.BitmapFrame.Create(new Uri(Shortcut.IconPath));
 #if DEBUG
         int dev = Array.IndexOf(args, "--dev-url");
@@ -115,7 +133,15 @@ public sealed class RelayWindow : Window, IDesktopActions
         {
             var settings = (await rpc.Store.GetAsync(closing.Token)).Settings;
             if (closing.IsCancellationRequested) return;
-            routes.Exchange(settings.Profiles.Single(x => x.Id == settings.ActiveProfileId).ToRoute() with { Generation = 1 });
+            routes.Exchange(settings.Snapshot() with { Generation = 1 });
+            hotkeys = new((System.Windows.Interop.HwndSource)PresentationSource.FromVisual(this),
+                () => { if (IsVisible && WindowState != WindowState.Minimized) Hide(); else Restore(); }, ToggleBridge);
+            try { hotkeys.Apply(settings.Hotkeys); }
+            catch (Exception e) when (e is ProxyException or ArgumentException)
+            {
+                rpc.HotkeyConflict = true;
+                System.Diagnostics.Trace.TraceWarning("YL4002");
+            }
             tray = new TrayService(Restore, () => { exiting = true; Close(); }, () => proxy.Status,
                 () => rpc.Store.Current, SendAsync);
             var data = Path.Combine(dataRoot, "WebView2");
@@ -177,6 +203,7 @@ public sealed class RelayWindow : Window, IDesktopActions
         catch (Exception ex) { System.Diagnostics.Trace.TraceError("RPC shutdown: {0}", ex.GetType().Name); }
         try { await proxy.DisposeAsync(); }
         catch (Exception ex) { System.Diagnostics.Trace.TraceError("Bridge stop: {0}", ex.GetType().Name); }
+        hotkeys?.Dispose();
         view.Dispose();
         drained = true;
         Close();

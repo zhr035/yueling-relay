@@ -26,12 +26,31 @@ public sealed class CoreTests
     public void RejectInvalidProfile(ProxyProtocol protocol, string? host, int port) =>
         Assert.Throws<ArgumentException>(() => new ProxyProfile(protocol, host, port));
 
+    [Theory]
+    [InlineData("bad..example")]
+    [InlineData("*.example")]
+    [InlineData("-bad.example")]
+    [InlineData("https://example.com")]
+    [InlineData("example.com:443")]
+    public void InvalidRuleDomain(string value)
+    {
+        var rule = new RoutingRule("a", "A", true, 10, YueLingRelay.Core.MatchType.DomainSuffix, value, RuleAction.Direct);
+        Assert.Throws<ArgumentException>(() => rule.Validate());
+    }
+
+    [Fact]
+    public void GroupCannotDisguiseDirectAsMember()
+    {
+        var settings = RelaySettings.Default with { FailoverGroups = [new("g", "g", ["direct"])] };
+        Assert.Throws<ArgumentException>(() => settings.Validate());
+    }
+
     [Fact]
     public void StableErrorCodes()
     {
         foreach (var error in Enum.GetValues<ErrorCode>())
         {
-            Assert.InRange((int)error, 1001, 3999);
+            Assert.InRange((int)error, 1001, 4002);
             Assert.Equal($"YL{(int)error}", error.ToString());
         }
     }

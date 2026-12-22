@@ -48,7 +48,7 @@ internal sealed class TrayService : IDisposable
         var nodes = new ToolStripMenuItem();
         menu.Items.Add(nodes);
         var reconnect = menu.Items.Add("", null, (_, _) => Run("bridge.reconnectOld", new { }));
-        string Mode() => settings().ActiveProfileId == "direct" ? "BridgeDirect" : "BridgeProxy";
+        string Mode() => settings().ActiveProfileId == "direct" && settings().Rules.Length == 0 ? "BridgeDirect" : "BridgeProxy";
         var app = menu.Items.Add("", null, (_, _) => Run("launch.start", new { mode = Mode() }));
         var cli = menu.Items.Add("", null, (_, _) => Run("launch.startCli", new { mode = Mode() }));
         menu.Items.Add(new ToolStripSeparator());

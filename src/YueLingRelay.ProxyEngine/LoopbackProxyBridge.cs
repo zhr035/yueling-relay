@@ -9,6 +9,7 @@ namespace YueLingRelay.ProxyEngine;
 public sealed class LoopbackProxyBridge(RouteSnapshotStore? routes = null, IUpstreamConnector? connector = null) : IProxyBridge
 {
     private readonly ConnectionRegistry registry = new(routes ?? new());
+    public ProfileHealthTracker Health { get; } = new();
     private readonly IUpstreamConnector upstream = connector ?? new CompositeUpstreamConnector();
     private readonly SemaphoreSlim gate = new(1, 1);
     private CancellationTokenSource? lifetime;
@@ -110,10 +111,10 @@ public sealed class LoopbackProxyBridge(RouteSnapshotStore? routes = null, IUpst
             var request = await ProxyRequest.ReadAsync(stream, setup.Token);
             entry = registry.Register(request, token);
             using var cancelSetup = entry.Stop.Token.Register(setup.Cancel);
-            var route = entry.Route;
-            bool httpProxy = request.OriginHeader != null && route.Profile.Protocol is ProxyProtocol.Http or ProxyProtocol.Https;
-            using var target = await upstream.ConnectAsync(route,
+            var router = new RoutedConnector(upstream, Health);
+            using var target = await router.ConnectAsync(entry,
                 new(request.Host, request.Port, request.AbsoluteHeader), local, setup.Token);
+            bool httpProxy = request.OriginHeader != null && entry.Selected.Profile.Protocol is ProxyProtocol.Http or ProxyProtocol.Https;
             var remote = target.Stream;
             if (!httpProxy)
             {
@@ -139,6 +140,7 @@ public sealed class LoopbackProxyBridge(RouteSnapshotStore? routes = null, IUpst
             {
                 using var header = CancellationTokenSource.CreateLinkedTokenSource(setup.Token, ct);
                 var response = await HttpProxyUpstreamConnector.ResponseAsync(remote, header.Token);
+                Health.Report(entry.Selected.ProfileId, null);
                 started = true;
                 registry.Ready(entry);
                 await stream.WriteAsync(response.Header, ct);
@@ -159,9 +161,12 @@ public sealed class LoopbackProxyBridge(RouteSnapshotStore? routes = null, IUpst
                 OperationCanceledException when entry == null => ErrorCode.YL3004,
                 _ => started ? ErrorCode.YL3001 : ErrorCode.YL3012
             };
+            if (failure == ErrorCode.YL3010 && entry?.Method == "HTTP")
+                Health.Report(entry.Selected.ProfileId, failure);
             string status = failure switch
             {
                 ErrorCode.YL1001 or ErrorCode.YL3015 => "400 Bad Request",
+                ErrorCode.YL3016 => "403 Forbidden",
                 ErrorCode.YL3004 => "408 Request Timeout",
                 _ => "502 Bad Gateway"
             };

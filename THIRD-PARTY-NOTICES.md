@@ -4,7 +4,7 @@
 
 [hloolx/codex-proxy-switcher-win](https://github.com/hloolx/codex-proxy-switcher-win/tree/2c0999c) at commit `2c0999c` is the compatibility reference for the legacy settings location.
 Copyright (c) 2026 hloolx. See [MIT license](licenses/codex-proxy-switcher-win.MIT.txt).
-Phase 0 checks file existence only.
+The importer previews legacy profiles and omits embedded credentials. It does not write to the upstream configuration.
 
 ## Runtime and UI
 
