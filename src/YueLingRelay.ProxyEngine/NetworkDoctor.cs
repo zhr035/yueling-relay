@@ -32,18 +32,32 @@ public sealed class NetworkDoctor(ICredentialProvider? credentials = null,
         RunCoreAsync(profile, bridge, [(AiVendor.Codex, targets ?? Defaults)], "Codex", ct);
 
     public Task<DiagnosticReport> RunForVendorsAsync(Profile profile, BridgeStatus bridge,
-        AiVendor[]? vendors = null, CancellationToken ct = default)
+        AiVendor[]? vendors = null, CancellationToken ct = default, AiVendor[]? excludedVendors = null) =>
+        RunForCustomVendorTargetsAsync(profile, bridge, VendorTargets, vendors, excludedVendors, ct);
+
+    internal Task<DiagnosticReport> RunForCustomVendorTargetsAsync(Profile profile, BridgeStatus bridge,
+        IReadOnlyDictionary<AiVendor, ImmutableArray<Destination>> catalog, AiVendor[]? vendors = null,
+        AiVendor[]? excludedVendors = null, CancellationToken ct = default)
     {
-        var selected = (vendors ?? [AiVendor.Codex, AiVendor.Claude, AiVendor.Gemini, AiVendor.Antigravity, AiVendor.Cursor])
+        var excluded = (excludedVendors ?? []).Distinct().ToArray();
+        if (excluded.Any(v => !Enum.IsDefined(v) || v == AiVendor.Custom))
+            throw new ArgumentException("Invalid excluded vendor");
+        AiVendor[] all = [AiVendor.Codex, AiVendor.Claude, AiVendor.Gemini, AiVendor.Antigravity, AiVendor.Cursor];
+        var available = all.Where(catalog.ContainsKey).ToArray();
+        var selected = (vendors ?? available.Where(v => !excluded.Contains(v)).ToArray())
             .Distinct().ToArray();
-        if (selected.Length == 0 || selected.Any(v => !VendorTargets.ContainsKey(v)))
+        if (selected.Length == 0 || selected.Any(v => !catalog.ContainsKey(v) || excluded.Contains(v)))
             throw new ArgumentException("Invalid vendor");
-        return RunCoreAsync(profile, bridge, [.. selected.Select(v => (v, VendorTargets[v].ToArray()))],
-            vendors == null ? "All" : string.Join(",", selected), ct);
+        return RunCoreAsync(profile, bridge, [.. selected.Select(v => (v, catalog[v].ToArray()))],
+            vendors == null ? "All" : string.Join(",", selected), excluded, ct);
     }
 
     private async Task<DiagnosticReport> RunCoreAsync(Profile profile, BridgeStatus bridge,
-        (AiVendor Vendor, Destination[] Targets)[] groups, string scope, CancellationToken ct)
+        (AiVendor Vendor, Destination[] Targets)[] groups, string scope, CancellationToken ct) =>
+        await RunCoreAsync(profile, bridge, groups, scope, [], ct);
+
+    private async Task<DiagnosticReport> RunCoreAsync(Profile profile, BridgeStatus bridge,
+        (AiVendor Vendor, Destination[] Targets)[] groups, string scope, AiVendor[] excluded, CancellationToken ct)
     {
         var listener = IPEndPoint.TryParse(bridge.Address ?? "", out var local) ? local : new IPEndPoint(IPAddress.Loopback, 0);
         var targets = groups.SelectMany(g => g.Targets).DistinctBy(Key).ToArray();
@@ -75,7 +89,7 @@ public sealed class NetworkDoctor(ICredentialProvider? credentials = null,
             catch (Exception e) when (e is not OperationCanceledException)
             { Trace.TraceWarning("YL2002: {0}", e.GetType().Name); }
         }
-        return new(profile.Id, bridge.BindingState, [.. cards.SelectMany(c => c.Endpoints)], environment, DateTimeOffset.UtcNow, scope, cards);
+        return new(profile.Id, bridge.BindingState, [.. cards.SelectMany(c => c.Endpoints)], environment, DateTimeOffset.UtcNow, scope, cards, ExcludedVendors: excluded);
     }
 
     private async Task<EndpointReport> ProbeAsync(Profile profile, Destination target, IPEndPoint listener, CancellationToken ct)

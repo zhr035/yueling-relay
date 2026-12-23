@@ -14,7 +14,8 @@ public sealed class LocalAiUsageScanner(string? codexHome = null, string? claude
     private static readonly string Home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
 
     public Task<UsageReport> ScanAsync(SubscriptionPlan[]? plans = null, CancellationToken ct = default,
-        string budgetCurrency = "USD") => Task.Run(() => Scan(plans ?? [], budgetCurrency, ct), ct);
+        string budgetCurrency = "USD", AiVendor[]? excludedVendors = null) =>
+        Task.Run(() => Scan(plans ?? [], budgetCurrency, excludedVendors ?? [], ct), ct);
 
     private readonly record struct DedupKey(ulong A, ulong B, ulong C, ulong D)
     {
@@ -236,7 +237,7 @@ public sealed class LocalAiUsageScanner(string? codexHome = null, string? claude
 
     private sealed class Source(string name, bool activity = false)
     {
-        public bool Exists, Unreadable, Inconsistent;
+        public bool Exists, Unreadable, Inconsistent, Excluded;
         public int Files, Events, Skipped;
         private DateTimeOffset? latest;
         public void Observe(DateTimeOffset at, bool recent)
@@ -247,6 +248,8 @@ public sealed class LocalAiUsageScanner(string? codexHome = null, string? claude
 
         public UsageSourceStatus Status()
         {
+            if (Excluded)
+                return new(name, MetricAvailability.Excluded, DataConfidence.Unknown, null, 0, 0, 0, "Excluded");
             var availability = Unreadable && Events == 0 ? MetricAvailability.Unavailable :
                 !Exists ? MetricAvailability.DirectoryMissing :
                 Unreadable || Inconsistent || Skipped > 0 ? MetricAvailability.ParsePartial :
@@ -269,8 +272,11 @@ public sealed class LocalAiUsageScanner(string? codexHome = null, string? claude
 
     private static bool Linked(FileSystemInfo item) => (File.GetAttributes(item.FullName) & FileAttributes.ReparsePoint) != 0;
 
-    private UsageReport Scan(SubscriptionPlan[] plans, string budgetCurrency, CancellationToken ct)
+    private UsageReport Scan(SubscriptionPlan[] plans, string budgetCurrency, AiVendor[] excludedVendors, CancellationToken ct)
     {
+        var excluded = excludedVendors.Distinct().ToArray();
+        if (excluded.Any(v => !Enum.IsDefined(v) || v == AiVendor.Custom))
+            throw new ArgumentException("Invalid excluded vendor");
         var now = (clock ?? TimeProvider.System).GetUtcNow();
         var codex = new Totals(now);
         var claude = new Totals(now);
@@ -420,9 +426,14 @@ public sealed class LocalAiUsageScanner(string? codexHome = null, string? claude
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { source.Unreadable = true; }
         }
 
-        foreach (var folder in new[] { "sessions", "archived_sessions" })
-            Walk(codexHome ?? Path.Combine(Home, ".codex"), folder, true);
-        Walk(claudeHome ?? Path.Combine(Home, ".claude"), "projects", false);
+        if (excluded.Contains(AiVendor.Codex)) codexSource.Excluded = true;
+        else
+            foreach (var folder in new[] { "sessions", "archived_sessions" })
+                Walk(codexHome ?? Path.Combine(Home, ".codex"), folder, true);
+
+        if (excluded.Contains(AiVendor.Claude)) claudeSource.Excluded = true;
+        else Walk(claudeHome ?? Path.Combine(Home, ".claude"), "projects", false);
+
         Activity Count(string folder)
         {
             int entries = 0, day = 0, week = 0, month = 0;
@@ -437,14 +448,34 @@ public sealed class LocalAiUsageScanner(string? codexHome = null, string? claude
             });
             return new(folder, entries, day, week, month);
         }
+
+        bool excludeAntigravity = excluded.Contains(AiVendor.Antigravity);
+        bool excludeGemini = excluded.Contains(AiVendor.Gemini);
+        Activity[] activities;
+        if (excludeAntigravity && excludeGemini)
+        {
+            geminiSource.Excluded = true;
+            activities = [];
+        }
+        else
+        {
+            List<Activity> found = [];
+            if (!excludeAntigravity)
+            {
+                found.Add(Count("antigravity/conversations"));
+                found.Add(Count("antigravity/brain"));
+            }
+            if (!excludeGemini) found.Add(Count("history"));
+            activities = [.. found];
+        }
+
         var totals = claude.Result;
         var today = DateOnly.FromDateTime(now.LocalDateTime);
         var statuses = plans.Select(p => p.Evaluate(today)).OrderBy(x => x.DaysRemaining).ToArray();
         var estimates = models.Select(pair => PricingCatalog.Estimate(pair.Key, pair.Value,
             100d * pair.Value.Total / Math.Max(1, totals.ThirtyDays.Total)));
         return new(now, codex.Result, rate, totals, [.. estimates.OrderByDescending(m => m.Tokens.Total)],
-            [Count("antigravity/conversations"), Count("antigravity/brain"), Count("history")],
-            statuses, codexSource.Skipped + claudeSource.Skipped, codexSource.Status(), claudeSource.Status(),
-            geminiSource.Status(), PricingCatalog.Table, ReferenceFxCatalog.Forecast(statuses, today, budgetCurrency));
+            activities, statuses, codexSource.Skipped + claudeSource.Skipped, codexSource.Status(), claudeSource.Status(),
+            geminiSource.Status(), PricingCatalog.Table, ReferenceFxCatalog.Forecast(statuses, today, budgetCurrency), excluded);
     }
 }

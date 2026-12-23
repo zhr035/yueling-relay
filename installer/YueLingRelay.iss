@@ -1,8 +1,8 @@
 ﻿#ifndef MyAppVersion
-  #define MyAppVersion "2.2.0"
+  #define MyAppVersion "2.2.1"
 #endif
 #ifndef SourceDir
-  #define SourceDir "..\artifacts\release\staging\YueLingRelay-v2.2.0-win-x64"
+  #define SourceDir "..\artifacts\release\staging\YueLingRelay-v2.2.1-win-x64"
 #endif
 #ifndef OutputDir
   #define OutputDir "..\artifacts\release"

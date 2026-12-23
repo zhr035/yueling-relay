@@ -53,10 +53,12 @@ public sealed partial class HostBridge(IProxyBridge bridge, IInstallationDiscove
 
     private sealed record UiUpdatePreferences(Theme Theme, string Language, PersonaMode PersonaMode,
         bool MinimizeToTrayOnClose, Hotkeys? Hotkeys = null,
-        string? BudgetCurrency = null, bool? OnboardingCompleted = null);
-    private sealed record PartialPreferences(Hotkeys? Hotkeys = null, string? BudgetCurrency = null, bool? OnboardingCompleted = null);
+        string? BudgetCurrency = null, bool? OnboardingCompleted = null, AiVendor[]? ExcludedVendors = null);
+    private sealed record PartialPreferences(Hotkeys? Hotkeys = null, string? BudgetCurrency = null,
+        bool? OnboardingCompleted = null, AiVendor[]? ExcludedVendors = null);
     private sealed record Lifecycle(string Id, SubscriptionLifecycleState LifecycleState);
-    private sealed record Diagnosis(string? Id = null, string? Vendor = null, string? AppKey = null);
+    private sealed record Diagnosis(string? Id = null, string? Vendor = null, string? AppKey = null,
+        AiVendor[]? ExcludedVendors = null);
     private sealed record ExportOptions(bool ToBackupDir = false);
     private sealed record ImportOptions(string? Json = null, string? SourceName = null);
     private sealed record ImportToken(string Token);
@@ -173,10 +175,17 @@ public sealed partial class HostBridge(IProxyBridge bridge, IInstallationDiscove
 
     private async Task<DiscoveryResult> ScanAsync(RelaySettings settings, CancellationToken ct)
     {
-        var scan = await discovery.ScanAsync(ct).WaitAsync(ct);
-        var found = scan.Installations.Concat(settings.CustomInstallations.Select(path =>
-            new AppInstallation(InstallationKind.Custom, path, new(false, LocalExecutable.Valid(path)),
-                Vendor: AiVendor.Custom, DisplayName: Path.GetFileNameWithoutExtension(path)))).ToArray();
+        var scan = await discovery.ScanAsync(settings.ExcludedVendors, ct).WaitAsync(ct);
+        var found = scan.Installations
+            .Where(app => !settings.IsInstallationExcluded(app))
+            .Concat(settings.CustomInstallations
+                .Where(path => !settings.IsCustomPathExcluded(path))
+                .Select(path =>
+                {
+                    var inferred = RelaySettings.InferVendorFromPath(path);
+                    return new AppInstallation(InstallationKind.Custom, path, new(false, LocalExecutable.Valid(path)),
+                        Vendor: inferred, DisplayName: Path.GetFileNameWithoutExtension(path));
+                })).ToArray();
         discovered = found;
         return scan with { Installations = found };
     }
@@ -210,7 +219,11 @@ public sealed partial class HostBridge(IProxyBridge bridge, IInstallationDiscove
                 if (reset != null && laneKey == null && p.TryGetProperty("appKey", out _)) throw new JsonException();
                 if (request.Method == "channels.reconnectOld")
                     return new { closed = await Pool.CloseOldConnectionsAsync(laneKey, ct), bridge = bridge.Status };
-                if (request.Method == "channels.panicTrip") await Pool.PanicTripAsync(laneKey, ct);
+                if (request.Method == "channels.panicTrip")
+                {
+                    await Pool.PanicTripAsync(laneKey, ct);
+                    Logs.Append($"guard.manualLock scope={laneKey ?? "global"} portStillListening=true");
+                }
                 else
                 {
                     bool ok = request.Method switch
@@ -233,6 +246,7 @@ public sealed partial class HostBridge(IProxyBridge bridge, IInstallationDiscove
             case "cage.status": Empty(p); return Cage.Status;
             case "cage.panicTrip": Empty(p);
                 await (pool?.PanicTripAsync(ct: ct) ?? Cage.PanicTripAsync(ct));
+                Logs.Append("guard.manualLock scope=global portStillListening=true");
                 return Cage.Status;
             case "cage.verifyNow":
             case "cage.pinCurrent":
@@ -257,7 +271,8 @@ public sealed partial class HostBridge(IProxyBridge bridge, IInstallationDiscove
                 try
                 {
                     var workspace = (await Store.GetAsync(ct)).Settings;
-                    return await (scanner ?? new()).ScanAsync(workspace.Subscriptions, ct, workspace.UiPreferences.BudgetCurrency);
+                    return await (scanner ?? new()).ScanAsync(workspace.Subscriptions, ct,
+                        workspace.UiPreferences.BudgetCurrency, workspace.ExcludedVendors);
                 }
                 finally { scanning.Release(); }
             case "bridge.connections":
@@ -273,8 +288,13 @@ public sealed partial class HostBridge(IProxyBridge bridge, IInstallationDiscove
                     throw new JsonException();
                 return new { closed = await (pool?.CloseConnectionAsync(connection.Id, connection.AppKey, ct) ?? bridge.CloseConnectionAsync(connection.Id, ct)), bridge = bridge.Status };
             case "bridge.toggle":
-                if (Args<Toggle>("enabled").Enabled) await bridge.StartAsync(ct);
+                var enableBridge = Args<Toggle>("enabled").Enabled;
+                var priorBridgeAddress = bridge.Status.Address;
+                if (enableBridge) await bridge.StartAsync(ct);
                 else await bridge.StopAsync(ct);
+                Logs.Append(enableBridge
+                    ? $"bridge.toggle started global address={bridge.Status.Address ?? "none"}"
+                    : $"bridge.toggle stopped global oldAddress={priorBridgeAddress ?? "none"} isolatedChannelsUnaffected=true");
                 return bridge.Status;
             case "env.inspect": Empty(p); return await inspector.InspectAsync(ct).WaitAsync(ct);
             case "window.hideToTray": Empty(p); await Desktop.HideAsync(ct); return true;
@@ -328,11 +348,14 @@ public sealed partial class HostBridge(IProxyBridge bridge, IInstallationDiscove
                 var deleteKey = Args<ChannelTarget>("appKey").AppKey;
                 if (!settings.ClientChannels.Any(x => SameKey(x.AppKey, deleteKey))) throw new JsonException();
                 var bridges = Pool;
+                var oldLaneAddress = bridges.FindLane(deleteKey!)?.Bridge.Status.Address;
                 var remaining = await Change(s => s with
                 {
                     ClientChannels = [.. s.ClientChannels.Where(x => !SameKey(x.AppKey, deleteKey))]
                 });
                 await bridges.SyncChannelAsync(remaining.Settings, deleteKey!, SwitchMode.Graceful);
+                if (oldLaneAddress != null)
+                    Logs.Append($"channels.release reason=delete oldAddress={oldLaneAddress}");
                 return remaining;
             case "system.getVersionInfo": Empty(p); return VersionInfo.Current;
             case "purity.setApiKey":
@@ -393,19 +416,32 @@ public sealed partial class HostBridge(IProxyBridge bridge, IInstallationDiscove
                     var patch = Args<PartialPreferences>();
                     if (patch == new PartialPreferences()) throw new JsonException();
                     args = new(ui.Theme, ui.Language, ui.PersonaMode, ui.MinimizeToTrayOnClose, patch.Hotkeys,
-                        patch.BudgetCurrency, patch.OnboardingCompleted);
+                        patch.BudgetCurrency, patch.OnboardingCompleted, patch.ExcludedVendors);
                 }
                 else args = Args<UiUpdatePreferences>("theme", "language", "personaMode", "minimizeToTrayOnClose");
-                var updated = settings with { UiPreferences = new(args.Theme, args.Language, args.PersonaMode,
-                    args.MinimizeToTrayOnClose, args.BudgetCurrency ?? ui.BudgetCurrency,
-                    args.OnboardingCompleted ?? ui.OnboardingCompleted), Hotkeys = args.Hotkeys ?? settings.Hotkeys };
+                var updated = settings with
+                {
+                    UiPreferences = new(args.Theme, args.Language, args.PersonaMode,
+                        args.MinimizeToTrayOnClose, args.BudgetCurrency ?? ui.BudgetCurrency,
+                        args.OnboardingCompleted ?? ui.OnboardingCompleted),
+                    Hotkeys = args.Hotkeys ?? settings.Hotkeys,
+                    ExcludedVendors = args.ExcludedVendors ?? settings.ExcludedVendors
+                };
                 updated.Validate();
-                if (args.Hotkeys == null) return await Change(_ => updated);
+                if (args.Hotkeys == null)
+                {
+                    var savedPrefs = await Change(_ => updated);
+                    if (args.ExcludedVendors != null)
+                        discovered = [.. discovered.Where(app => !savedPrefs.Settings.IsInstallationExcluded(app))];
+                    return savedPrefs;
+                }
                 if (applyHotkeys == null) throw new ProxyException(ErrorCode.YL4002);
                 await applyHotkeys(updated.Hotkeys);
                 try
                 {
                     var saved = await Change(_ => updated);
+                    if (args.ExcludedVendors != null)
+                        discovered = [.. discovered.Where(app => !saved.Settings.IsInstallationExcluded(app))];
                     HotkeyConflict = false;
                     return saved;
                 }
@@ -463,7 +499,14 @@ public sealed partial class HostBridge(IProxyBridge bridge, IInstallationDiscove
                     : [.. s.Subscriptions.Select(x => x == current ? x.Renew() : x)] });
             case "rules.applyMultiAiPreset":
                 var targets = Args<Multi>("targets").Targets;
+                if (targets.Any(t => settings.IsVendorExcluded(t.Vendor))) throw new ProxyException(ErrorCode.YL3016);
                 return await Publish(settings with { Rules = RoutingRulePresets.CreateMultiAiPreset(targets) });
+            case "rules.previewSupplement":
+                Empty(p);
+                return RoutingRulePresets.PreviewMissingEssentialRules(settings);
+            case "rules.applySupplement":
+                Empty(p);
+                return await Publish(RoutingRulePresets.ApplyMissingEssentialRules(settings));
             case "rules.list": Empty(p); return settings.Rules.OrderBy(r => r.Priority);
             case "rules.save":
                 var rule = Args<RoutingRule>("id", "name", "enabled", "priority", "matchType", "pattern", "action");
@@ -486,23 +529,27 @@ public sealed partial class HostBridge(IProxyBridge bridge, IInstallationDiscove
                 return settings.Profiles.ToDictionary(x => x.Id, x => Health?.Get(x.Id) ?? new ProfileHealth(HealthState.Healthy));
             case "diagnostics.run":
                 var diagnosis = Args<Diagnosis>();
+                AiVendor[] excluded = [.. settings.ExcludedVendors.Concat(diagnosis.ExcludedVendors ?? []).Distinct()];
+                if (excluded.Any(v => !Enum.IsDefined(v) || v == AiVendor.Custom)) throw new JsonException();
                 var status = bridge.Status;
                 if (diagnosis.AppKey != null && !SameKey("global", diagnosis.AppKey))
                 {
                     var lane = Channels(settings).FirstOrDefault(x => SameKey(x.AppKey, diagnosis.AppKey)) ?? throw new JsonException();
+                    if (excluded.Contains(lane.Vendor)) throw new JsonException();
                     if (lane.IsolateBridge) status = Pool.GetOrCreateLane(lane.AppKey).Bridge.Status;
                 }
                 var profileId = diagnosis.AppKey == null ? diagnosis.Id : status.ActiveProfileId;
                 var node = settings.Profiles.FirstOrDefault(x => x.Id == profileId) ?? throw new JsonException();
                 AiVendor[]? vendors = diagnosis.Vendor switch
                 {
+                    null when excluded.Contains(AiVendor.Codex) => null,
                     null => [AiVendor.Codex],
                     "All" => null,
                     var vendor when Enum.TryParse<AiVendor>(vendor, out var v) && v.ToString() == vendor => [v],
                     _ => throw new JsonException()
                 };
                 var doctor = new NetworkDoctor(new ConfiguredCredentials(Store, secrets), inspector);
-                var diagnostics = await doctor.RunForVendorsAsync(node, status, vendors, ct);
+                var diagnostics = await doctor.RunForVendorsAsync(node, status, vendors, ct, excluded);
                 return latest = diagnostics with { AppKey = diagnosis.AppKey };
             case "diagnostics.exportReport":
                 Empty(p);
@@ -567,7 +614,9 @@ public sealed partial class HostBridge(IProxyBridge bridge, IInstallationDiscove
                 return new { path = picked };
             case "discovery.addCustom":
                 var path = Args<ByPath>("path").Path;
-                if (picked != path || !LocalExecutable.Valid(path)) throw new JsonException();
+                if (picked != path) throw new JsonException();
+                if (settings.IsCustomPathExcluded(path)) { picked = null; throw new ProxyException(ErrorCode.YL3016); }
+                if (!LocalExecutable.Valid(path)) throw new JsonException();
                 picked = null;
                 return await Change(s => s with { CustomInstallations = s.CustomInstallations.Append(path)
                     .Distinct(StringComparer.OrdinalIgnoreCase).ToArray() });
@@ -583,6 +632,9 @@ public sealed partial class HostBridge(IProxyBridge bridge, IInstallationDiscove
                 var app = cli ? null : Args<Start>("mode");
                 var mode = start?.Mode ?? app!.Mode;
                 var target = start?.Target ?? app?.Target;
+                if ((target == null && settings.IsVendorExcluded(AiVendor.Codex)) ||
+                    (target != null && settings.IsCustomPathExcluded(target)))
+                    throw new ProxyException(ErrorCode.YL3016);
                 var installs = (await ScanAsync(settings, ct)).Installations;
                 var match = installs.FirstOrDefault(i => i.IsCli == cli &&
                     (target == null ? i.Vendor == AiVendor.Codex && (cli || i.PackageFamilyName != null) : target == (i.AppUserModelId ?? i.Executable)) &&

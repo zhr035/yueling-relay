@@ -29,11 +29,15 @@ public interface IProxyBridge : IAsyncDisposable
 public interface IInstallationProvider
 {
     Task<IReadOnlyList<AppInstallation>> FindAsync(CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<AppInstallation>> FindAsync(IReadOnlyCollection<AiVendor>? excludedVendors,
+        CancellationToken cancellationToken = default) => FindAsync(cancellationToken);
 }
 
 public interface IInstallationDiscovery
 {
     Task<DiscoveryResult> ScanAsync(CancellationToken cancellationToken = default);
+    Task<DiscoveryResult> ScanAsync(IReadOnlyCollection<AiVendor>? excludedVendors,
+        CancellationToken cancellationToken = default) => ScanAsync(cancellationToken);
 }
 
 public interface IProcessLauncher

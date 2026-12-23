@@ -55,7 +55,11 @@ function guard(): Cage {
 export function createPreview(initial: Config, fresh = false) {
   const config = structuredClone(initial),
     s = config.settings
-  const apps = () => installations(s.customInstallations.includes(custom))
+  const excludedList = () => s.excludedVendors ?? []
+  const apps = () =>
+    installations(s.customInstallations.includes(custom)).filter(
+      (a) => a.vendor === 'Custom' || !excludedList().includes(a.vendor),
+    )
   s.profiles.push(
     { id: 'tokyo', name: 'Tokyo Edge', protocol: 'Https', host: '198.51.100.24', port: 8443, notes: '' },
     {
@@ -204,6 +208,11 @@ export function createPreview(initial: Config, fresh = false) {
         channelTrafficObserved,
         processIdentityConfirmed: false,
         localProxyAuthActive: false,
+        effectiveRulesCount: !isolated || cfg?.useGlobalRules ? s.rules.filter((x) => x.enabled).length : 0,
+        effectiveGlobalRules: !isolated || !!cfg?.useGlobalRules,
+        launchedBridgeAddress: launch ? bridge.address : null,
+        staleListenerPort: !!launch && (!bridge.address || launch.lane !== key),
+        explicitProxyArgSupported: a.vendor === 'Antigravity' && !a.isCli && a.kind === 'StandaloneExe',
         bytesSent: bridge.bytesSent,
         bytesReceived: bridge.bytesReceived,
         lastErrorCode: bridge.lastErrorCode,
@@ -225,6 +234,123 @@ export function createPreview(initial: Config, fresh = false) {
         lastLaunchedAtUtc: launch?.started ?? null,
       }
     })
+  }
+  function previewSupplement() {
+    const maxRules = 2048
+    const existing = s.rules
+    if (!existing.length) return { additions: [] as Rule[], coveredVendors: [] as string[], conflicts: [] as string[], exceedsRuleLimit: false, maxRules, canApply: false }
+    const ordered = [...existing].sort((a, b) => a.priority - b.priority)
+    const usedIds = new Set(existing.map((r) => r.id))
+    const usedPriorities = new Set(existing.map((r) => r.priority))
+    const defaultIndex = ordered.findIndex((r) => r.enabled && r.matchType === 'Default')
+    const firstDefault = defaultIndex >= 0 ? ordered[defaultIndex] : undefined
+    const ceiling = firstDefault ? firstDefault.priority : Number.MAX_SAFE_INTEGER
+    const effectiveBeforeDefault = defaultIndex >= 0 ? ordered.slice(0, defaultIndex) : ordered
+    const excluded = new Set(s.excludedVendors ?? [])
+    const matchesHost = (r: Rule, host: string) => {
+      const p = r.pattern.toLowerCase()
+      const h = host.toLowerCase()
+      return r.matchType === 'ExactDomain' ? h === p : r.matchType === 'DomainSuffix' ? h === p || h.endsWith('.' + p) : false
+    }
+    const portContains443 = (pattern: string) => {
+      const [loStr, hiStr] = pattern.split('-')
+      const lo = Number(loStr)
+      const hi = Number(hiStr ?? loStr)
+      return Number.isFinite(lo) && Number.isFinite(hi) && 443 >= lo && 443 <= hi
+    }
+    const groups = [
+      {
+        label: 'Google / Antigravity / Gemini',
+        idPrefix: 'supplement-google',
+        vendors: ['Antigravity', 'Gemini'] as const,
+        anchors: ['cloudcode-pa.googleapis.com', 'generativelanguage.googleapis.com', 'ai.google.dev', 'antigravity.google'],
+        required: [
+          ['oauth2', 'oauth2.googleapis.com'],
+          ['www', 'www.googleapis.com'],
+          ['daily-cloudcode', 'daily-cloudcode-pa.googleapis.com'],
+        ] as const,
+      },
+      {
+        label: 'Cursor',
+        idPrefix: 'supplement-cursor',
+        vendors: ['Cursor'] as const,
+        anchors: ['api2.cursor.sh', 'cursor.sh', 'cursor.com'],
+        required: [['marketplace', 'marketplace.cursorapi.com']] as const,
+      },
+    ]
+    const pending: { idBase: string; host: string; action: Rule['action']; targetId: string; label: string }[] = []
+    for (const g of groups) {
+      if (g.vendors.every((v) => excluded.has(v))) continue
+      const anchor = effectiveBeforeDefault.find(
+        (r) =>
+          r.enabled &&
+          (r.action === 'Profile' || r.action === 'FailoverGroup') &&
+          !!r.targetId &&
+          (r.matchType === 'ExactDomain' || r.matchType === 'DomainSuffix') &&
+          g.anchors.some((h) => matchesHost(r, h)),
+      )
+      if (!anchor || !anchor.targetId) continue
+      for (const [slug, host] of g.required) {
+        const covered = effectiveBeforeDefault.some(
+          (r) =>
+            r.enabled &&
+            r.matchType !== 'Default' &&
+            (r.matchType === 'Port' ? portContains443(r.pattern) : matchesHost(r, host)),
+        )
+        const explicit = existing.some(
+          (r) => (r.matchType === 'ExactDomain' || r.matchType === 'DomainSuffix') && r.pattern.toLowerCase() === host.toLowerCase(),
+        )
+        if (!covered && !explicit) pending.push({ idBase: `${g.idPrefix}-${slug}`, host, action: anchor.action, targetId: anchor.targetId, label: g.label })
+      }
+    }
+    if (!pending.length) return { additions: [] as Rule[], coveredVendors: [] as string[], conflicts: [] as string[], exceedsRuleLimit: false, maxRules, canApply: false }
+    const coveredVendors = [...new Set(pending.map((x) => x.label))]
+    if (existing.length + pending.length > maxRules) {
+      return {
+        additions: [] as Rule[],
+        coveredVendors,
+        conflicts: [`Rule limit exceeded: ${existing.length}/${maxRules} used, adding ${pending.length} exceeds ${maxRules}.`],
+        exceedsRuleLimit: true,
+        maxRules,
+        canApply: false,
+      }
+    }
+    const blockingPorts = effectiveBeforeDefault.filter((r) => r.enabled && r.matchType === 'Port')
+    const safeFloor = blockingPorts.length ? Math.max(...blockingPorts.map((r) => r.priority)) + 1 : -2147483648
+    const upperExclusive = firstDefault ? ceiling : 2147483648
+    const nonDefaultBelow = effectiveBeforeDefault.filter((r) => r.matchType !== 'Default').map((r) => r.priority)
+    const start = nonDefaultBelow.length ? Math.max(safeFloor, Math.max(...nonDefaultBelow) + 1) : Math.max(safeFloor, Math.min(100, upperExclusive - pending.length))
+    let priorities: number[] | null = null
+    if (upperExclusive - safeFloor >= pending.length) {
+      if (start + pending.length <= upperExclusive) {
+        const seq = pending.map((_, i) => start + i)
+        if (seq.every((p) => !usedPriorities.has(p))) priorities = seq
+      }
+      if (!priorities) {
+        const picked: number[] = []
+        for (let c = upperExclusive - 1; c >= safeFloor && picked.length < pending.length; c--) {
+          if (!usedPriorities.has(c)) picked.push(c)
+        }
+        if (picked.length === pending.length) priorities = picked.reverse()
+      }
+    }
+    if (!priorities) {
+      return {
+        additions: [] as Rule[],
+        coveredVendors,
+        conflicts: [`Priority conflict before Default (${ceiling}) with port rule(s): ${pending.map((x) => x.host).join(', ')}`],
+        exceedsRuleLimit: false,
+        maxRules,
+        canApply: false,
+      }
+    }
+    const additions: Rule[] = pending.map((item, i) => {
+      let id = item.idBase
+      for (let n = 2; usedIds.has(id); n++) id = `${item.idBase}-${n}`
+      usedIds.add(id)
+      return { id, name: item.host, enabled: true, priority: priorities![i], matchType: 'ExactDomain', pattern: item.host, action: item.action, targetId: item.targetId }
+    })
+    return { additions, coveredVendors, conflicts: [] as string[], exceedsRuleLimit: false, maxRules, canApply: additions.length > 0 }
   }
   function connect(key: string, name: string, old = false) {
     const node = old ? s.profiles[2] : profile(key)
@@ -363,12 +489,15 @@ export function createPreview(initial: Config, fresh = false) {
       case 'system.getVersionInfo':
         return version
       case 'purity.check': {
+        const req = (params ?? {}) as Methods['purity.check'][0]
+        const excluded = Array.from(new Set([...excludedList(), ...(req?.excludedVendors ?? [])]))
         const channel = channels().find((c) => c.appKey === key)
-        if (key && key !== 'global' && !channel) throw Error('YL1001')
+        if (key && key !== 'global' && (!channel || (channel.vendor !== 'Custom' && excluded.includes(channel.vendor))))
+          throw Error('YL1001')
         const id = key ? (channel?.effectiveProfileId ?? s.activeProfileId) : (p.profileId ?? s.activeProfileId)
         const profile = s.profiles.find((x) => x.id === id)
         if (!profile) throw Error('YL1001')
-        return samplePurity(profile, key ?? null, s.hasIpPurityApiKey)
+        return samplePurity(profile, key ?? null, s.hasIpPurityApiKey, excluded)
       }
       case 'purity.setApiKey': {
         const input = params as Methods['purity.setApiKey'][0]
@@ -600,12 +729,15 @@ export function createPreview(initial: Config, fresh = false) {
       }
       case 'diagnostics.run': {
         const q = params as Methods['diagnostics.run'][0]
+        const excluded = Array.from(new Set([...excludedList(), ...(q.excludedVendors ?? [])]))
         const c = channels().find((x) => x.appKey === q.appKey)
+        if (q.vendor && q.vendor !== 'All' && excluded.includes(q.vendor)) throw Error('YL1001')
         report = diagnose(
-          q.vendor ?? 'Codex',
+          q.vendor ?? (excluded.includes('Codex') ? 'All' : 'Codex'),
           c?.effectiveProfileId ?? (q.appKey ? s.activeProfileId : q.id!),
           c?.bindingState ?? status().bindingState,
           q.appKey,
+          excluded,
         )
         return report
       }
@@ -701,6 +833,9 @@ export function createPreview(initial: Config, fresh = false) {
       }
       case 'rules.applyMultiAiPreset': {
         const { targets } = params as Methods['rules.applyMultiAiPreset'][0]
+        const blocked = new Set<string>(s.excludedVendors ?? [])
+        if (targets.some((x) => blocked.has(x.vendor)))
+          throw new Error('YL3016 · Excluded vendor')
         s.rules = targets.map((x, i) => ({
           name: x.vendor,
           id: 'ai-' + i,
@@ -714,10 +849,26 @@ export function createPreview(initial: Config, fresh = false) {
         sync()
         break
       }
+      case 'rules.previewSupplement':
+        return previewSupplement()
+      case 'rules.applySupplement': {
+        const preview = previewSupplement()
+        if (preview.exceedsRuleLimit || preview.conflicts.length > 0)
+          throw new Error('YL1001 · ' + preview.conflicts.join('; '))
+        if (preview.additions.length > 0) {
+          s.rules.push(...preview.additions)
+          sync()
+        }
+        return config
+      }
       case 'settings.update': {
-        const { hotkeys, ...ui } = params as Prefs & { hotkeys?: Hotkeys }
+        const { hotkeys, excludedVendors, ...ui } = params as Prefs & {
+          hotkeys?: Hotkeys
+          excludedVendors?: Config['settings']['excludedVendors']
+        }
         Object.assign(s.uiPreferences, ui)
         if (hotkeys) s.hotkeys = hotkeys
+        if (excludedVendors) s.excludedVendors = [...excludedVendors]
         break
       }
       case 'rules.list':

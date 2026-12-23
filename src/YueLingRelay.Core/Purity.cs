@@ -13,4 +13,7 @@ public sealed record IpPurityReport(string ProfileId, string ProfileName, string
     bool? IsProxyOrVpn, bool? IsTor, bool? IsAbuser, int? RiskScore, int? PurityScore, IpPurityGrade Grade,
     string ProviderSource, bool HasDeepIntel, string? CloudflareExitIp, string? CloudflareLoc,
     string? CloudflareColo, bool? RouteConsistent, AiAvailabilityCheck[] Services,
-    DateTimeOffset CheckedAtUtc, string? Error, string Disclaimer);
+    DateTimeOffset CheckedAtUtc, string? Error, string Disclaimer, AiVendor[]? ExcludedVendors = null)
+{
+    public AiVendor[] ExcludedVendors { get; init; } = ExcludedVendors ?? [];
+}

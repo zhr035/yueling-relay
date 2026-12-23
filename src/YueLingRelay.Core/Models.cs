@@ -101,6 +101,7 @@ public sealed record LaunchRequest(string Executable, LaunchMode Mode, IPEndPoin
 {
     [System.Text.Json.Serialization.JsonIgnore]
     public ILocalProxyGrant? LocalProxyGrant { get; init; }
+    public string[] Arguments { get; init; } = [];
 }
 public sealed record LaunchResult(int Pid, int? ExitCode, string Stdout, string Stderr)
 {

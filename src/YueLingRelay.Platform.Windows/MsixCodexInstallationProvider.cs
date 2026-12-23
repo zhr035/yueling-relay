@@ -8,16 +8,27 @@ namespace YueLingRelay.Platform.Windows;
 
 public sealed class MsixCodexInstallationProvider : IInstallationProvider
 {
-    public static bool IsTarget(string name, bool resource, bool bundle) =>
-        !resource && !bundle && name is "OpenAI.Codex" or "Claude" or "Anthropic.Claude";
+    public static bool IsTarget(string name, bool resource, bool bundle, IReadOnlyCollection<AiVendor>? excludedVendors = null)
+    {
+        if (resource || bundle) return false;
+        if (name == "OpenAI.Codex") return excludedVendors?.Contains(AiVendor.Codex) != true;
+        if (name is "Claude" or "Anthropic.Claude") return excludedVendors?.Contains(AiVendor.Claude) != true;
+        return false;
+    }
 
     public static AppInstallation[] Latest(IEnumerable<AppInstallation> installations) =>
         installations.OrderByDescending(i => Version.Parse(i.Version!))
             .DistinctBy(i => i.PackageFamilyName, StringComparer.OrdinalIgnoreCase).ToArray();
 
     public Task<IReadOnlyList<AppInstallation>> FindAsync(CancellationToken cancellationToken = default) =>
+        FindAsync(null, cancellationToken);
+
+    public Task<IReadOnlyList<AppInstallation>> FindAsync(IReadOnlyCollection<AiVendor>? excludedVendors,
+        CancellationToken cancellationToken = default) =>
         Task.Run<IReadOnlyList<AppInstallation>>(() =>
         {
+            if (excludedVendors?.Contains(AiVendor.Codex) == true && excludedVendors.Contains(AiVendor.Claude))
+                return [];
             var manager = new PackageManager();
             var results = new List<AppInstallation>();
             var apps = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -25,7 +36,7 @@ public sealed class MsixCodexInstallationProvider : IInstallationProvider
             foreach (var package in manager.FindPackagesForUser(string.Empty))
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                if (!IsTarget(package.Id.Name, package.IsResourcePackage, package.IsBundle)) continue;
+                if (!IsTarget(package.Id.Name, package.IsResourcePackage, package.IsBundle, excludedVendors)) continue;
                 var id = package.Id;
                 var v = id.Version;
                 try

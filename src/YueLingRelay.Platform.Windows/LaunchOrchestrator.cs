@@ -7,11 +7,25 @@ namespace YueLingRelay.Platform.Windows;
 
 public sealed record LaunchOutcome(int? Pid, bool AlreadyRunning, bool ExternalInstanceDetected = false,
     string? AppKey = null, string? LaneAddress = null, ProtectionLevel Protection = ProtectionLevel.Unprotected,
-    ProtectionReason ProtectionReason = ProtectionReason.NotLaunchedByRelay, bool SingleInstanceReused = false);
+    ProtectionReason ProtectionReason = ProtectionReason.NotLaunchedByRelay, bool SingleInstanceReused = false,
+    bool ExplicitProxyArgInjected = false);
 public sealed class LaunchOrchestrator(IProxyBridge bridge, IProcessLauncher launcher, ICredentialStore? credentials = null,
     ICageGuard? cage = null, ManagedProcessTracker? tracker = null, bool routePrepared = false, bool isolated = false)
 {
     private readonly ManagedProcessTracker processes = tracker ?? new();
+
+    // Only pass Chromium --proxy-server to desktop executables verified to honor it.
+    public static bool SupportsExplicitProxyArgument(AppInstallation app) =>
+        !app.IsCli &&
+        app.Kind == InstallationKind.StandaloneExe &&
+        app.Vendor == AiVendor.Antigravity &&
+        Path.GetFileName(app.Executable).Equals("Antigravity.exe", StringComparison.OrdinalIgnoreCase);
+
+    internal static string[] DesktopProxyArguments(AppInstallation app, LaunchMode mode, IPEndPoint? endpoint, bool localProxyAuth) =>
+        !localProxyAuth && SupportsExplicitProxyArgument(app) &&
+        mode is LaunchMode.BridgeDirect or LaunchMode.BridgeProxy && endpoint != null
+            ? [$"--proxy-server=http://{endpoint}"]
+            : [];
 
     // Run the tested npm entry with Node directly. No long-lived interactive shell inherits the URL.
     internal static (string Node, string Script) GeminiRuntime(string shim)
@@ -34,6 +48,7 @@ public sealed class LaunchOrchestrator(IProxyBridge bridge, IProcessLauncher lau
     public async Task<LaunchOutcome> StartAsync(AppInstallation app, LaunchMode mode, RelaySettings settings,
         CancellationToken token, string? workingDirectory = null, bool localProxyAuth = false)
     {
+        if (settings.IsInstallationExcluded(app)) throw new ProxyException(ErrorCode.YL3016);
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
         bool guarded = mode == LaunchMode.BridgeProxy && settings.CagePolicy.Enabled && settings.CagePolicy.FailClosedOnLaunch;
         if (bridge.IsBreakerTripped || cage?.Status.State == CageState.Tripped) throw new ProxyException(ErrorCode.YL3020);
@@ -102,6 +117,7 @@ public sealed class LaunchOrchestrator(IProxyBridge bridge, IProcessLauncher lau
         DateTimeOffset started;
         BridgeStatus before;
         LaunchResult result;
+        string[] extraArgs;
         try
         {
             if (guarded)
@@ -121,13 +137,15 @@ public sealed class LaunchOrchestrator(IProxyBridge bridge, IProcessLauncher lau
                 endpoint = IPEndPoint.Parse(before.Address!);
             }
             if (guarded && cage?.Status.State != CageState.Clear) throw new ProxyException(ErrorCode.YL3021);
+            extraArgs = DesktopProxyArguments(app, mode, endpoint, localProxyAuth);
             result = await launcher.LaunchAsync(new(target, mode, endpoint, TimeSpan.FromSeconds(5),
-                WorkingDirectory: workingDirectory, CliPath: cliPath, ObserveStartup: !cli) { LocalProxyGrant = grant }, ct);
+                WorkingDirectory: workingDirectory, CliPath: cliPath, ObserveStartup: !cli)
+                { LocalProxyGrant = grant, Arguments = extraArgs }, ct);
             if (result.ExitCode != null) grant?.Dispose();
         }
         catch { grant?.Dispose(); throw; }
         var launch = processes.Record(app.AppKey, result, mode, started, endpoint?.ToString(), before.TotalConnections,
-            bridge.Status.TotalConnections, cli, before.EstablishedTunnels, before.Generation, isolated);
+            bridge.Status.TotalConnections, cli, before.EstablishedTunnels, before.Generation, isolated, app);
         bool live = !launch.Exited, external = false;
         if (live && result.StartedAtUtc != null)
         {
@@ -139,6 +157,6 @@ public sealed class LaunchOrchestrator(IProxyBridge bridge, IProcessLauncher lau
         var protection = ManagedProcessTracker.EvaluateProtection(launch, live, external,
             status.Address, cage?.Status, bridge.IsBreakerTripped, isolated, status);
         return new(result.Pid, false, external, app.AppKey, launch.LaneAddress, protection.Level,
-            protection.Reason, launch.SingleInstanceReused);
+            protection.Reason, launch.SingleInstanceReused, extraArgs.Length > 0);
     }
 }

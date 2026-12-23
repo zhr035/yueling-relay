@@ -36,12 +36,12 @@ export function reason(t: T, r: Reason) {
     ),
     NotLaunchedByRelay: t('尚未经月玲灵枢启动', 'Not launched through YueLing Relay.'),
     ExternalInstanceRunning: t(
-      '检测到外部直接运行的实例，未经过月玲灵枢',
-      'An external instance is running outside Relay.',
+      '检测到外部直接运行的实例，未经过月玲灵枢；单实例复用会忽略月玲注入的环境变量和代理端口参数。',
+      'An external instance is running outside Relay. Single-instance reuse ignores injected proxy variables and port arguments.',
     ),
     SingleInstanceReused: t(
-      '疑似单实例复用旧窗口，当前连接不受保护',
-      'An existing window may have been reused. This connection is unprotected.',
+      '疑似单实例复用旧窗口，当前连接不受保护（旧窗口会忽略新注入的端口和 --proxy-server 参数）。',
+      'An existing window may have been reused. This connection is unprotected because the old window ignores new ports and --proxy-server.',
     ),
     UnguardedLaunchMode: t('本次启动未使用月玲的代理', 'Launch mode bypasses the managed bridge.'),
     CageDisabled: t('结界守卫未开启', 'Cage Guard is disabled.'),
@@ -52,8 +52,14 @@ export function reason(t: T, r: Reason) {
     ),
     SystemResumed: t('系统休眠唤醒，需重新核验出口', 'System resumed. Verify the exit again.'),
     NetworkChanged: t('网络变化，需重新核验出口', 'Network changed. Verify the exit again.'),
-    BridgeStopped: t('本地代理已停止或地址已变化', 'Bridge stopped or listener changed.'),
-    CageTripped: t('结界已熔断，请检查后复检解锁', 'Guard tripped. Inspect and recheck to unlock.'),
+    BridgeStopped: t(
+      '本地代理已停止或监听端口已变化；仍在运行的旧客户端可能继续请求旧端口并连接失败，请手动关闭后从月玲重启。',
+      'Bridge stopped or listener port changed. Running clients may still target the old closed port; close and relaunch them from Relay.',
+    ),
+    CageTripped: t(
+      '结界已熔断（端口仍在监听并拒绝新连接，返回 503/YL3020）；核验解锁后仍沿用原端口，无需重启客户端。',
+      'Guard tripped (the port stays open and rejects new traffic with 503/YL3020). Rechecking and unlocking restores the same port without relaunching.',
+    ),
   }
   return reasons[r]
 }
@@ -97,8 +103,8 @@ export function ScopeNote({ t, legend = false }: { t: T; legend?: boolean }) {
       )}
       <p>
         {t(
-          '通道流量只说明本次启动后，专属通道在当前路由建立了新隧道。回环端口无法证明进程身份或保证所有请求都经过代理。外部实例或旧窗口可能绕过代理，请保存工作，关闭旧窗口后从这里重启。',
-          'Traffic means a new tunnel opened on the isolated channel and current route after launch. A loopback port cannot prove process identity or guarantee that all requests use the proxy. For external or reused windows, save your work, close them and relaunch here.',
+          '通道流量只说明本次启动后，专属通道在当前路由建立了新隧道。回环端口无法证明进程身份或保证所有请求都经过代理。部分桌面进程若绕过月玲直连系统代理或本机上游（如 127.0.0.1:7897），代表脱离月玲通道控制，但不等同于已证实公网 IP 泄漏。外部实例或旧窗口可能绕过代理，请保存工作，关闭旧窗口后从这里重启。',
+          'Traffic means a new tunnel opened on the isolated channel and current route after launch. A loopback port cannot prove process identity or guarantee that all requests use the proxy. A desktop subprocess bypassing Relay to reach the system or local upstream proxy (such as 127.0.0.1:7897) is outside Relay control, which is not by itself proof of a public IP leak. For external or reused windows, save your work, close them and relaunch here.',
         )}
       </p>
     </div>
@@ -384,6 +390,42 @@ function Lane({
         </span>
       </div>
       {c.localProxyAuthActive && <p className="warn">{authNotice}</p>}
+      {c.staleListenerPort && c.launchedBridgeAddress && (
+        <p role="alert" className="warn">
+          {c.bridgeAddress && c.bridgeAddress !== c.launchedBridgeAddress
+            ? t(
+                `旧端口已失效：当前运行进程仍持有旧端口 ${c.launchedBridgeAddress}，通道新端口为 ${c.bridgeAddress}。月玲不会自动关闭你的应用，请保存工作并手动退出旧进程，再从月玲重新启动。`,
+                `Stale port: the running client still targets old port ${c.launchedBridgeAddress} while the lane now listens on ${c.bridgeAddress}. Relay will not close your app; save your work, close it manually and relaunch here.`,
+              )
+            : c.isolated
+              ? t(
+                  `独立通道端口 ${c.launchedBridgeAddress} 已释放。仍在运行的受管进程访问该端口会被拒绝；月玲不会自动关闭它，请保存工作后手动关闭并从月玲重启。`,
+                  `Isolated lane port ${c.launchedBridgeAddress} was released. The running client will receive connection refused on that port; save your work, close it manually and relaunch here.`,
+                )
+              : t(
+                  `共享桥端口 ${c.launchedBridgeAddress} 已停止（其他独立通道不受影响）。依赖共享桥的旧进程需在重启共享桥后从月玲重新启动。`,
+                  `Shared bridge port ${c.launchedBridgeAddress} stopped (isolated channels are unaffected). Relaunch clients that used the shared bridge after starting it again.`,
+                )}
+        </p>
+      )}
+      {c.explicitProxyArgSupported && (
+        <small>
+          {t(
+            '桌面接管：从月玲启动该应用时会自动附加当前通道的 --proxy-server=http://127.0.0.1:<当前端口> 参数，不会写死端口，也不影响其他不兼容应用；如已有外部窗口，请先关闭再启动。',
+            'Desktop takeover: launching this verified app from Relay passes --proxy-server=http://127.0.0.1:<current-port> for the live port without applying flags to incompatible apps. Close any existing window first.',
+          )}
+        </small>
+      )}
+      {c.explicitProxyArgSupported &&
+        (c.effectiveGlobalRules ?? (!c.isolated || c.useGlobalRules)) &&
+        (c.effectiveRulesCount ?? 0) > 0 && (
+          <p className="warn">
+            {t(
+              '建议为 Antigravity Desktop 启用「独立专用通道」并关闭「沿用全局分流规则」（直走所选代理节点）。内置分流预设仅覆盖核心账号与 Cloud Code 域名，不含桌面启动字体/更新主机（play.googleapis.com、fonts.googleapis.com、fonts.gstatic.com 及版本相关更新域名），开启结界防直连时这些请求会按策略返回 YL3016。',
+              'Recommended: enable a Dedicated channel for Antigravity Desktop with Global rules OFF (direct via selected proxy). Built-in split presets cover core account and Cloud Code hosts only and omit desktop bootstrap/font/updater hosts (play.googleapis.com, fonts.googleapis.com, fonts.gstatic.com, versioned updater hosts), which Cage anti-direct-leak rejects with YL3016.',
+            )}
+          </p>
+        )}
       <div className="readings">
         <div>
           {c.isolated ? t('独立专用通道', 'Dedicated channel') : t('共享通道', 'Shared channel')} ·{' '}
@@ -393,6 +435,14 @@ function Lane({
         <div>
           {t('当前第 ' + c.generation + ' 批路由', 'Route batch ' + c.generation)}
           <b>{c.effectiveProfileName}</b>
+          <small>
+            {c.effectiveGlobalRules ?? (!c.isolated || c.useGlobalRules)
+              ? t(
+                  `沿用全局分流规则（${c.effectiveRulesCount ?? 0} 条启用）`,
+                  `Global rules active (${c.effectiveRulesCount ?? 0} enabled)`,
+                )
+              : t('不套用全局分流规则（直走当前所选节点）', 'Dedicated node only (global rules off)')}
+          </small>
         </div>
         <div>
           {t('活跃连接 / 旧连接', 'Active / old')}
@@ -434,8 +484,8 @@ function Lane({
         <label className="checkline">
           <input
             type="checkbox"
-            disabled={!isolated || !draft.profileId}
-            checked={!draft.profileId || draft.useGlobalRules}
+            disabled={!isolated}
+            checked={!isolated || draft.useGlobalRules}
             onChange={(e) => set({ ...draft, useGlobalRules: e.target.checked })}
           />
           {t('沿用全局分流规则', 'Use global rules')}
@@ -453,13 +503,18 @@ function Lane({
       <p>
         {!isolated
           ? t(
-              '共享通道使用首页节点和全局保护。想单独设置，请勾选专用通道并保存。',
-              'Shared bridges inherit global routing and guard. Save isolation before switching routes or disabling the guard independently.',
+              '共享通道使用首页节点、全局分流规则和全局保护。想单独设置，请勾选专用通道并保存。',
+              'Shared bridges inherit global routing, rules and guard. Save isolation before switching routes or disabling global rules independently.',
             )
-          : t(
-              '跟随首页时会沿用分流规则。修改后请先保存。切换只影响此通道，结界可能断开旧连接。',
-              'Following global also inherits rules. Save isolation, rules and guard changes first. Switching affects this lane only. Guard policy may close old tunnels.',
-            )}
+          : draft.useGlobalRules
+            ? t(
+                '当前通道启用全局分流规则。若规则含默认直连且结界开启防裸连，未匹配域名将返回 YL3016。修改后请先保存。',
+                'Global split rules are enabled for this channel. With a Default -> Direct rule and Cage anti-direct leak on, unmatched domains return YL3016. Save changes first.',
+              )
+            : t(
+                '当前通道仅走所选节点（即使跟随首页节点，也不套用全局分流规则）。修改后请先保存，切换只影响此通道。',
+                'This isolated channel routes directly through its selected node without global split rules (even when following the global profile). Save changes first.',
+              )}
       </p>
       {!structural && draft.profileId !== c.configuredProfileId && (
         <small>

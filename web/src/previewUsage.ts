@@ -219,34 +219,51 @@ export function scanUsage(s: Config['settings'], snapshotTime: number): Usage {
     note: null,
     lastEventAtUtc: new Date(Date.now() - filesScanned * 3000).toISOString(),
   })
+  const excluded = s.excludedVendors ?? []
+  const excludedSource = (name: string): Source => ({
+    source: name,
+    availability: 'Excluded',
+    confidence: 'Unknown',
+    filesScanned: 0,
+    eventsParsed: 0,
+    skippedLines: 0,
+    note: 'Excluded',
+    lastEventAtUtc: null,
+  })
   const scannedAt = new Date().toISOString()
   return {
     subscriptions,
     forecast: forecast(subscriptions, s.uiPreferences.budgetCurrency),
     scannedAt,
     skipped: 0,
-    codex: windows(1582),
-    claude: windows(630),
-    codexStatus: source('Codex', 86, 2917),
-    claudeStatus: source('Claude', 42, 1395),
-    geminiStatus: source('Gemini', 73, 73, 'ActivityOnly'),
-    rateLimits: {
-      timestamp: new Date(snapshotTime).toISOString(),
-      planType: 'Plus',
-      primary: {
-        usedPercent: 37,
-        windowMinutes: 300,
-        resetsAt: new Date(snapshotTime + 7198000).toISOString(),
-        remainingSeconds: Math.max(0, Math.ceil((snapshotTime + 7198000 - Date.now()) / 1000)),
-      },
-      secondary: {
-        usedPercent: 18,
-        windowMinutes: 10080,
-        resetsAt: new Date(snapshotTime + 309600000).toISOString(),
-        remainingSeconds: Math.max(0, Math.ceil((snapshotTime + 309600000 - Date.now()) / 1000)),
-      },
-      credits: null,
-    },
+    codex: excluded.includes('Codex') ? windows(0) : windows(1582),
+    claude: excluded.includes('Claude') ? windows(0) : windows(630),
+    codexStatus: excluded.includes('Codex') ? excludedSource('Codex') : source('Codex', 86, 2917),
+    claudeStatus: excluded.includes('Claude') ? excludedSource('Claude') : source('Claude', 42, 1395),
+    geminiStatus:
+      excluded.includes('Gemini') && excluded.includes('Antigravity')
+        ? excludedSource('Gemini')
+        : source('Gemini', 73, 73, 'ActivityOnly'),
+    excludedVendors: excluded,
+    rateLimits: excluded.includes('Codex')
+      ? null
+      : {
+          timestamp: new Date(snapshotTime).toISOString(),
+          planType: 'Plus',
+          primary: {
+            usedPercent: 37,
+            windowMinutes: 300,
+            resetsAt: new Date(snapshotTime + 7198000).toISOString(),
+            remainingSeconds: Math.max(0, Math.ceil((snapshotTime + 7198000 - Date.now()) / 1000)),
+          },
+          secondary: {
+            usedPercent: 18,
+            windowMinutes: 10080,
+            resetsAt: new Date(snapshotTime + 309600000).toISOString(),
+            remainingSeconds: Math.max(0, Math.ceil((snapshotTime + 309600000 - Date.now()) / 1000)),
+          },
+          credits: null,
+        },
     pricingTable: {
       version: '2026.12.1',
       updatedDate: '2026-12-22',
@@ -270,22 +287,26 @@ export function scanUsage(s: Config['settings'], snapshotTime: number): Usage {
         }),
       ),
     },
-    models: ['claude-sonnet', 'claude-opus', 'unrecognized-model'].map((model, i) => {
-      const sharePercent = [63, 32, 5][i],
-        n = 3150 * sharePercent
-      const estimatedUsd = (n * [52.05, 86.75, 0][i]) / 1e6
-      return {
-        model,
-        tokens: tokens(n),
-        sharePercent,
-        pricingMatched: i < 2,
-        estimatedUsd,
-        estimatedUsdNullable: i === 2 ? null : estimatedUsd,
-      }
-    }),
+    models: excluded.includes('Claude')
+      ? []
+      : ['claude-sonnet', 'claude-opus', 'unrecognized-model'].map((model, i) => {
+          const sharePercent = [63, 32, 5][i],
+            n = 3150 * sharePercent
+          const estimatedUsd = (n * [52.05, 86.75, 0][i]) / 1e6
+          return {
+            model,
+            tokens: tokens(n),
+            sharePercent,
+            pricingMatched: i < 2,
+            estimatedUsd,
+            estimatedUsdNullable: i === 2 ? null : estimatedUsd,
+          }
+        }),
     activity: [
-      { source: 'antigravity/conversations', day: 3, week: 9, month: 24, entries: 35 },
-      { source: 'history', day: 2, week: 15, month: 26, entries: 38 },
+      ...(excluded.includes('Antigravity')
+        ? []
+        : [{ source: 'antigravity/conversations', day: 3, week: 9, month: 24, entries: 35 }]),
+      ...(excluded.includes('Gemini') ? [] : [{ source: 'history', day: 2, week: 15, month: 26, entries: 38 }]),
     ],
   }
 }

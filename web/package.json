@@ -1,12 +1,12 @@
 {
   "name": "yueling-relay",
-  "version": "2.2.0",
+  "version": "2.2.1",
   "private": true,
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1",
     "build": "tsc --noEmit && vite build",
-    "test:preview": "node --test tests/preview.test.mjs"
+    "test:preview": "node --test tests/preview.test.mjs tests/acceptance.test.mjs"
   },
   "dependencies": {
     "react": "^19.2.0",

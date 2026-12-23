@@ -56,7 +56,7 @@ import { Guard, LockBanner } from './Guard'
 import { Summary, UsagePage } from './Usage'
 import type { Cage, Usage } from './rpc'
 import { Channels, ProtectionBadge, Totals, capacityError, globalLevel, reason } from './Channels'
-import type { Channel, Scope } from './rpc'
+import type { Channel, Scope, Vendor } from './rpc'
 import { Onboarding } from './Onboarding'
 import { Navigation, labels, launchModes } from './Navigation'
 import { Purity, Grade, networkLabel } from './Purity'
@@ -104,7 +104,11 @@ export function Console({ startConfig = initial }: { startConfig?: typeof initia
     setChecking(false)
     setReports([])
   }
-  async function checkPurity(target: { appKey?: string; profileId?: string }) {
+  async function checkPurity(target: {
+    appKey?: string
+    profileId?: string
+    excludedVendors?: Exclude<Vendor, 'Custom'>[]
+  }) {
     const id = ++purityRequest.current
     setChecking(true)
     fail('')
@@ -215,10 +219,22 @@ export function Console({ startConfig = initial }: { startConfig?: typeof initia
   const unknown = error ? t('检测失败', 'Check failed') : t('未检测', 'Not checked')
   const split = config.settings.rules.some((r) => r.enabled)
   const panel = { config, t, run, update, say, channels, reload, status, cage }
-  const start = (id: string, vendor: Scope = 'All', appKey?: string) =>
+  const start = (
+    id: string,
+    vendor: Scope = 'All',
+    appKey?: string,
+    excludedVendors?: Exclude<Vendor, 'Custom'>[],
+  ) =>
     void run(async () => {
       diagnose(undefined)
-      diagnose(await rpc('diagnostics.run', { id, vendor, appKey }))
+      diagnose(
+        await rpc('diagnostics.run', {
+          id,
+          vendor,
+          appKey,
+          ...(excludedVendors && excludedVendors.length > 0 ? { excludedVendors } : {}),
+        }),
+      )
     })
   const healthLabels: Record<string, string> = {
     Healthy: t('健康', 'Healthy'),
@@ -478,6 +494,9 @@ export function Console({ startConfig = initial }: { startConfig?: typeof initia
         say(
           t('已启动', 'Process started') +
             (result.pid ? ' · PID ' + result.pid : '') +
+            (result.explicitProxyArgInjected
+              ? ' · ' + t('已附加当前端口 --proxy-server 参数', 'Passed live --proxy-server port')
+              : '') +
             ' · ' +
             reason(t, result.protectionReason),
         )
@@ -487,8 +506,16 @@ export function Console({ startConfig = initial }: { startConfig?: typeof initia
   const toggle = () =>
     run(async () => {
       ++generation.current
+      const stopping = online
       setStatus(await rpc('bridge.toggle', { enabled: !online }))
       await reload()
+      if (stopping)
+        say(
+          t(
+            '共享桥已停止（独立通道不受影响）；依赖共享桥的旧进程需在重启后从月玲重新启动。',
+            'Shared bridge stopped (isolated channels stay active). Relaunch clients that used the shared bridge after starting it again.',
+          ),
+        )
       ++generation.current
     })
   const nav = labels(t)
@@ -1338,6 +1365,42 @@ export function Console({ startConfig = initial }: { startConfig?: typeof initia
             }}
           />
         </label>
+        <div className="stack compact line">
+          <strong>{t('按厂商排除（全面跳过）', 'Exclude vendors (global)')}</strong>
+          <small>
+            {t(
+              '被勾选的厂商会同时在综合 IP/AI 检测、网络医生、启动发现（含已登记的同名已知厂商自定义路径）、托盘启动与后台本地用量扫描中完全跳过，不发起任何网络探测或本地目录读取。无法从路径辨识厂商的任意改名自定义程序仍按 Custom 处理。',
+              'Checked vendors are skipped across IP/AI reachability, Network Doctor, discovery (including custom paths matching known vendor executables/folders), launch, and local usage scans. Arbitrarily renamed third-party custom binaries whose vendor cannot be inferred remain Custom.',
+            )}
+          </small>
+          <div className="actions">
+            {(['Codex', 'Claude', 'Gemini', 'Antigravity', 'Cursor'] as const).map((vendor) => {
+              const current = config.settings.excludedVendors ?? []
+              const checked = current.includes(vendor)
+              return (
+                <label key={vendor} className="checkline">
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    onChange={(e) => {
+                      const next = e.target.checked
+                        ? [...current, vendor]
+                        : current.filter((v) => v !== vendor)
+                      void run(async () => {
+                        update(await rpc('settings.update', { excludedVendors: next }))
+                        resetPurity()
+                        diagnose(undefined)
+                        await Promise.all([discover(), refreshUsage(true)])
+                        say(t('已更新厂商排除范围', 'Vendor exclusions updated'))
+                      })
+                    }}
+                  />
+                  {vendor}
+                </label>
+              )
+            })}
+          </div>
+        </div>
         {hotkeyConflict && <p className="warn">YL4002 · {errors.YL4002}</p>}
         <p>
           {config.settings.hotkeys.toggleWindow} · {t('显示或隐藏窗口', 'Show or hide window')}　

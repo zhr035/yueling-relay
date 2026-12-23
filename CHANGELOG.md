@@ -2,6 +2,16 @@
 
 [升级与回滚 / Upgrade & Rollback](#upgrade) · [操作指南 / User guide](docs/USER-GUIDE.md) · [安全策略 / Security](SECURITY.md)
 
+## v2.2.1
+
+| 类别 / Category | 中文 | English |
+| --- | --- | --- |
+| 发布流程 / Release CI | 将 `.github/workflows/release.yml` 创建草稿步骤切换为 `pwsh` 原生 UTF-8，修复云端草稿发行说明中文乱码。 | Switched the `.github/workflows/release.yml` draft-creation step to `pwsh` (native UTF-8) to eliminate Chinese release-note mojibake. |
+| 分流与规则继承 / Routing | 修复 `RelaySettings.SnapshotFor` 在独立通道跟随全局节点时无视 `UseGlobalRules=false` 强行套用全局规则的问题，并在通道卡片明示实际生效的规则条数。多 AI 预设补齐 `oauth2.googleapis.com`、`www.googleapis.com`、`daily-cloudcode-pa.googleapis.com` 与 `marketplace.cursorapi.com` 精确域名；为已有配置提供不覆盖自定义规则与优先级的缺失域名一键补齐，若检测到与端口规则冲突或超出 2048 条上限则拒绝自动应用并列出冲突。 | Fixed `RelaySettings.SnapshotFor` so isolated channels following the global profile honor `UseGlobalRules=false`, and surfaced effective rule counts in the UI. Added exact domains `oauth2.googleapis.com`, `www.googleapis.com`, `daily-cloudcode-pa.googleapis.com`, and `marketplace.cursorapi.com` to multi-AI presets plus a non-destructive supplement that blocks auto-apply and reports conflicts when port-rule priorities or the 2,048-rule limit would be violated. |
+| 桌面端接管 / Desktop proxy | 仅为已验证支持的 `Antigravity Desktop` 桥接启动动态附加 `--proxy-server=http://127.0.0.1:<当前端口>`，避免向不兼容应用统一传参；在通道页与文档明确建议其独立通道关闭全局规则继承（说明内置预设不含桌面字体/启动/更新主机）；完善已有实例复用与旧端口失效提示，明确区分绕过月玲直连本机上游与公网 IP 泄漏。 | Dynamically pass `--proxy-server=http://127.0.0.1:<current-port>` only for verified `Antigravity Desktop` bridge launches, without applying flags uniformly to incompatible apps; documented and surfaced in UI that Antigravity Desktop works best on a dedicated channel with global rules off because split presets omit desktop bootstrap/font/updater hosts; improved existing-instance and stale-port warnings. |
+| 停止与退出提示 / Lifecycle | 彻底退出前即使当前活跃隧道为 0，也按已登记受管进程（含多实例与运行期间被排除的厂商）异步检查仍在依赖月玲端口的客户端并给出明确提示（绝不自动结束用户程序）；在日志与界面清晰区分手动熔断（端口仍监听返回 503/YL3020）、停止共享桥、释放独立通道与复用旧实例。 | Before exiting, check all tracked running managed bridge clients (including multiple instances and vendors excluded mid-session) even when active tunnels are 0, and warn without auto-terminating user apps; distinguish manual lock, stopping the shared bridge, releasing an isolated lane, and single-instance reuse in UI and logs. |
+| 隧道异常与按厂商排除 / Teardown & exclusions | 仅在双向传数后将客户端正常断开或半关闭后对端 RST 归为正常 `Closed`，半关闭后的 `0/0` 或 `4/0` 远端 RST 与流中途上游复位仍准确报 `Failed / YL3001`。新增全局与单次按厂商排除入口，覆盖综合 IP/AI 检测（含 Cloudflare trace）、九层网络医生、启动发现（含匹配已知厂商路径的自定义项）、启动阻断与本地后台用量扫描。 | Classify client resets or post-EOF peer resets as normal `Closed` only after bidirectional CONNECT traffic, preserving `Failed / YL3001` for `0/0` or `4/0` half-close upstream resets and mid-stream upstream drops. Added global and per-run vendor exclusions across IP/AI checks, Network Doctor, discovery (including custom paths matching known vendors), launch gating, and local background usage scans. |
+
 ## v2.2.0
 
 | 类别 / Category | 中文 | English |

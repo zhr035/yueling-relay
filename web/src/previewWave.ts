@@ -9,12 +9,19 @@ import type {
 } from './rpc'
 import { version } from './previewData'
 
-export function samplePurity(profile: Profile, appKey: string | null, deep: boolean): IpPurityReport {
+export function samplePurity(
+  profile: Profile,
+  appKey: string | null,
+  deep: boolean,
+  excludedVendors: AiAvailabilityCheck['vendor'][] = [],
+): IpPurityReport {
   const sg = profile.id === 'sg'
   const exitIp = sg ? '203.0.113.18' : '198.51.100.24',
     countryCode = sg ? 'SG' : 'JP',
     city = sg ? 'Singapore' : 'Tokyo'
   const vendors: AiAvailabilityCheck['vendor'][] = ['Claude', 'Codex', 'Gemini', 'Antigravity', 'Cursor']
+  const activeVendors = vendors.filter((v) => !excludedVendors.includes(v))
+  const hasEdge = activeVendors.includes('Claude') || activeVendors.includes('Codex')
   return {
     profileId: profile.id,
     profileName: profile.name,
@@ -37,24 +44,28 @@ export function samplePurity(profile: Profile, appKey: string | null, deep: bool
     grade: sg ? 'Moderate' : 'Clean',
     providerSource: deep ? 'ipapi.is' : 'IPPure',
     hasDeepIntel: deep,
-    cloudflareExitIp: '198.51.100.24',
-    cloudflareColo: 'NRT',
-    cloudflareLoc: 'JP',
-    routeConsistent: !sg,
-    services: vendors.map((vendor, i) => ({
-      vendor,
-      displayName: vendor,
-      state: i === 2 ? 'RateLimited' : 'Available',
-      httpStatus: [200, 401, 429, 200, 200][i],
-      edgeLoc: i > 1 ? null : i === 0 ? 'JP' : countryCode,
-      edgeColo: i > 1 ? null : i === 0 || !sg ? 'NRT' : 'SIN',
-      latencyMs: [93, 78, 166, 107, 82][i],
-      summary: i === 2 ? 'Rate limited' : 'Reachable',
-    })),
+    cloudflareExitIp: hasEdge ? '198.51.100.24' : null,
+    cloudflareColo: hasEdge ? 'NRT' : null,
+    cloudflareLoc: hasEdge ? 'JP' : null,
+    routeConsistent: hasEdge ? !sg : null,
+    services: activeVendors.map((vendor) => {
+      const i = vendors.indexOf(vendor)
+      return {
+        vendor,
+        displayName: vendor,
+        state: i === 2 ? 'RateLimited' : 'Available',
+        httpStatus: [200, 401, 429, 200, 200][i],
+        edgeLoc: i > 1 ? null : i === 0 ? 'JP' : countryCode,
+        edgeColo: i > 1 ? null : i === 0 || !sg ? 'NRT' : 'SIN',
+        latencyMs: [93, 78, 166, 107, 82][i],
+        summary: i === 2 ? 'Rate limited' : 'Reachable',
+      }
+    }),
     checkedAtUtc: new Date().toISOString(),
     error: null,
     disclaimer:
       '第三方风险预估仅供参考，非厂商官方封禁裁决。匿名探测仅反映当前网络可达性，不保证账号或模型可用。',
+    excludedVendors,
   }
 }
 

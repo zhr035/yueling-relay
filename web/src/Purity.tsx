@@ -1,8 +1,10 @@
 import { useRef, useState } from 'react'
 import { Radar, KeyRound } from 'lucide-react'
-import { rpc, type IpPurityReport, type Channel, type AiAvailabilityCheck } from './rpc'
+import { rpc, type IpPurityReport, type Channel, type AiAvailabilityCheck, type Vendor } from './rpc'
 import type { PanelProps } from './Rules'
 type T = PanelProps['t']
+type NamedVendor = Exclude<Vendor, 'Custom'>
+const allVendors: NamedVendor[] = ['Codex', 'Claude', 'Gemini', 'Antigravity', 'Cursor']
 type ReportProps = { report: IpPurityReport; t: T }
 
 export function Grade({ report: r, t }: ReportProps) {
@@ -158,6 +160,12 @@ export function PurityReport({ report: r, t }: ReportProps) {
         )}
       </small>
       <h3>{t('目标服务 · 网络可达性', 'Service endpoints · network reachability')}</h3>
+      {r.excludedVendors && r.excludedVendors.length > 0 && (
+        <small>
+          {t('已按厂商排除（未发起任何网络探测）', 'Excluded by vendor filter (no requests sent)')}:{' '}
+          {r.excludedVendors.join(', ')}
+        </small>
+      )}
       <div className="serviceGrid">
         {r.services.map((service) => (
           <Service key={service.vendor} service={service} t={t} />
@@ -186,11 +194,13 @@ export function Purity({
   channels: Channel[]
   reports: IpPurityReport[]
   checking: boolean
-  check: (target: { profileId?: string; appKey?: string }) => void
+  check: (target: { profileId?: string; appKey?: string; excludedVendors?: NamedVendor[] }) => void
 }) {
   const [target, select] = useState('')
+  const [extraExcluded, setExtraExcluded] = useState<NamedVendor[]>([])
   const key = useRef<HTMLInputElement>(null)
-  const { profiles, activeProfileId, hasIpPurityApiKey } = config.settings
+  const { profiles, activeProfileId, hasIpPurityApiKey, excludedVendors: globalExcluded = [] } = config.settings
+  const excluded = Array.from(new Set([...globalExcluded, ...extraExcluded]))
   const options = [
     ...profiles.map((p) => ({ value: 'p:' + p.id, label: p.id === 'direct' ? t('直连', 'Direct') : p.name })),
     ...channels
@@ -235,13 +245,39 @@ export function Purity({
           className="primary"
           disabled={checking}
           onClick={() =>
-            check(value.startsWith('a:') ? { appKey: value.slice(2) } : { profileId: value.slice(2) })
+            check({
+              ...(value.startsWith('a:') ? { appKey: value.slice(2) } : { profileId: value.slice(2) }),
+              ...(excluded.length > 0 ? { excludedVendors: excluded } : {}),
+            })
           }
         >
           {checking
             ? t('正在检测…', 'Checking…')
             : t('检测 IP 与 AI 网络可达性', 'Check IP & AI reachability')}
         </button>
+      </div>
+      <div className="actions">
+        <small>{t('本次排除厂商：', 'Exclude vendors:')}</small>
+        {allVendors.map((v) => {
+          const locked = globalExcluded.includes(v)
+          const checked = excluded.includes(v)
+          return (
+            <label key={v} className="checkline">
+              <input
+                type="checkbox"
+                disabled={checking || locked}
+                checked={checked}
+                onChange={(e) =>
+                  setExtraExcluded(
+                    e.target.checked ? [...extraExcluded, v] : extraExcluded.filter((x) => x !== v),
+                  )
+                }
+              />
+              {v}
+              {locked && <small>({t('全局已排除', 'global')})</small>}
+            </label>
+          )
+        })}
       </div>
       <small>
         {t(

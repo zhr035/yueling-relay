@@ -18,7 +18,13 @@ public sealed class UpstreamConnection(TcpClient client) : IDisposable
     public Stream Stream { get; internal set; } = client.GetStream();
     public ReadOnlyMemory<byte> Prefix { get; internal set; }
     internal void Abort() => client.Dispose();
-    public void Shutdown() => client.Client.Shutdown(SocketShutdown.Send);
+    public void Shutdown()
+    {
+        try { client.Client.Shutdown(SocketShutdown.Send); }
+        catch (SocketException ex) when (ex.SocketErrorCode is SocketError.NotConnected or SocketError.Shutdown
+            or SocketError.ConnectionReset or SocketError.ConnectionAborted) { /* peer already closed */ }
+        catch (ObjectDisposedException) { /* closed concurrently */ }
+    }
     public void Dispose()
     {
         try { Stream.Dispose(); }

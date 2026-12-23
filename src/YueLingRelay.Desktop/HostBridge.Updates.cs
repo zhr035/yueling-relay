@@ -8,7 +8,7 @@ namespace YueLingRelay.Desktop;
 
 public sealed partial class HostBridge
 {
-    private sealed record PurityTarget(string? ProfileId = null, string? AppKey = null);
+    private sealed record PurityTarget(string? ProfileId = null, string? AppKey = null, AiVendor[]? ExcludedVendors = null);
     private sealed record PurityKey(string? ApiKey = null, bool Clear = false)
     {
         public override string ToString() => "[purity input]";
@@ -45,6 +45,8 @@ public sealed partial class HostBridge
 
     private async Task<IpPurityReport> CheckPurityAsync(RelaySettings settings, PurityTarget target, CancellationToken ct)
     {
+        AiVendor[] excluded = [.. settings.ExcludedVendors.Concat(target.ExcludedVendors ?? []).Distinct()];
+        if (excluded.Any(v => !Enum.IsDefined(v) || v == AiVendor.Custom)) throw new JsonException();
         var status = bridge.Status;
         var id = target.ProfileId ?? settings.ActiveProfileId;
         if (target.AppKey is { } key)
@@ -52,6 +54,7 @@ public sealed partial class HostBridge
             if (!SameKey("global", key))
             {
                 var channel = Channels(settings).FirstOrDefault(x => SameKey(key, x.AppKey)) ?? throw new JsonException();
+                if (excluded.Contains(channel.Vendor)) throw new JsonException();
                 if (channel.IsolateBridge) status = Pool.GetOrCreateLane(channel.AppKey).Bridge.Status;
             }
             id = status.ActiveProfileId;
@@ -60,6 +63,6 @@ public sealed partial class HostBridge
         var apiKey = settings.HasIpPurityApiKey ? await secrets.GetAsync(Profile.PurityCredentialId, ct) : null;
         var engine = purity ?? new IpPurityChecker(new CompositeUpstreamConnector(new ConfiguredCredentials(Store, secrets)));
         return await engine.CheckAsync(profile, IPEndPoint.TryParse(status.Address ?? "", out var local) ? local : null,
-            target.AppKey, apiKey?.Password, ct);
+            target.AppKey, apiKey?.Password, ct, excluded);
     }
 }

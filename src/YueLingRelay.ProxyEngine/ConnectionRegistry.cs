@@ -86,6 +86,7 @@ internal sealed class ConnectionRegistry(RouteSnapshotStore store, string appKey
         private long up, down;
         public bool RejectDirect { get; init; }
         public bool Established { get; set; }
+        public bool HasBidirectionalTraffic => Interlocked.Read(ref up) > 0 && Interlocked.Read(ref down) > 0;
         public long Id => id;
         public RouteSnapshot Route { get; } = route;
         public volatile RouteSnapshot Selected = route;

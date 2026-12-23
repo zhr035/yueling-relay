@@ -50,6 +50,17 @@ public sealed class ChildProcessLauncher : IProcessLauncher
                     info.ArgumentList.Add("-Command");
                     info.ArgumentList.Add("& '" + cli.Replace("'", "''") + "'");
                 }
+                if (request.Arguments is { Length: > 0 })
+                {
+                    if (grant != null || request.CliPath != null)
+                        throw new ArgumentException("Unexpected arguments");
+                    foreach (var arg in request.Arguments)
+                    {
+                        if (string.IsNullOrWhiteSpace(arg) || arg.Length > 512 || arg.Any(char.IsControl) || arg.Contains('@'))
+                            throw new ArgumentException("Invalid argument");
+                        info.ArgumentList.Add(arg);
+                    }
+                }
                 if (!request.CaptureUntilExit)
                 {
                     token.ThrowIfCancellationRequested();

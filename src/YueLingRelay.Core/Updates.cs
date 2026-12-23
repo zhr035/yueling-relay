@@ -6,9 +6,12 @@ public sealed record ChangelogEntry(string Version, string[] HighlightsZh, strin
 public sealed record VersionInfo(string Version, ChangelogEntry[] Changelog, string UpgradeNoteZh, string UpgradeNoteEn,
     string RollbackNoteZh, string RollbackNoteEn)
 {
-    public const string CurrentVersion = "2.2.0";
+    public const string CurrentVersion = "2.2.1";
     public static VersionInfo Current => new(CurrentVersion, [
         ChangelogCatalog.WaveA,
+        new("2.2.0", ["出口 IP 风险预估和五项 AI 服务可达性检测", "多线路更新下载与安装前 SHA-256 复核"],
+            ["Exit IP risk estimates and reachability checks for five AI services",
+             "Multi-route update downloads with SHA-256 revalidation before installation"]),
         new("2.1.0", ["独立客户端通道与五厂商网络诊断", "逐事件用量、订阅预测与无凭据备份"],
             ["Client channels and diagnostics for five vendors", "Event-based usage, subscription forecasts and credential-free backups"]),
         new("2.0.0", ["出口守护与本地用量统计", "订阅台账"], ["Egress protection and local usage", "Subscription ledger"]),
@@ -26,9 +29,9 @@ public sealed record UpdateCheckResult(string CurrentVersion, string? LatestVers
 public static class ChangelogCatalog
 {
     public static ChangelogEntry WaveA => new(VersionInfo.CurrentVersion,
-        ["出口 IP 风险预估和五项 AI 服务可达性检测", "多线路更新下载与安装前 SHA-256 复核"],
-        ["Exit IP risk estimates and reachability checks for five AI services",
-         "Multi-route update downloads with SHA-256 revalidation before installation"]);
+        ["修复 Google/Cursor 精确域名与独立通道规则继承、无损补齐冲突与上限保护", "Antigravity Desktop 动态 --proxy-server、退出依赖保护、正常断开 YL3001 归类与全入口按厂商排除"],
+        ["Fixed Google/Cursor exact domains, isolated-channel rule inheritance, and conflict-safe rule supplement",
+         "Dynamic Antigravity Desktop --proxy-server, exit dependency warnings, accurate YL3001 classification, and cross-entry vendor exclusions"]);
 }
 
 public enum UpdateRouteMode { ProxyFirst, DirectGitHub, Mirror }

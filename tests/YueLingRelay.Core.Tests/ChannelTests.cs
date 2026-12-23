@@ -18,7 +18,13 @@ public sealed class ChannelTests
         Assert.Equal("a", Settings.SnapshotFor(Client).ProfileId);
         Assert.Empty(Settings.SnapshotFor(Client).Rules);
         Assert.Empty(Settings.SnapshotFor(Client).FailoverGroups);
-        foreach (var config in new[] { null, Client with { ProfileId = null }, Client with { UseGlobalRules = true } })
+        // Isolated channel following global still respects UseGlobalRules == false.
+        var followGlobal = Settings.SnapshotFor(Client with { ProfileId = null });
+        Assert.Equal("direct", followGlobal.ProfileId);
+        Assert.Empty(followGlobal.Rules);
+        Assert.Empty(followGlobal.FailoverGroups);
+        foreach (var config in new[] { null, Client with { IsolateBridge = false, ProfileId = null },
+            Client with { ProfileId = null, UseGlobalRules = true }, Client with { UseGlobalRules = true } })
         {
             var snapshot = Settings.SnapshotFor(config);
             Assert.Equal(config?.ProfileId ?? "direct", snapshot.ProfileId);

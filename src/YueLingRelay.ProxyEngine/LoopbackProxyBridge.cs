@@ -344,7 +344,7 @@ public sealed class LoopbackProxyBridge(RouteSnapshotStore? routes = null, IUpst
 
             pendingBody = false; // The upload pump now owns any remaining body.
             var relay = RelayOverride ?? new RelayStreams(stream, remote, target.Shutdown,
-                () => client.Client.Shutdown(SocketShutdown.Send));
+                () => ShutdownSend(client.Client));
             await ForwardAsync(relay.Client, relay.Remote, request, relay.FinishUpstream, relay.FinishDownstream,
                 entry.Stop.Token, entry, httpProxy ? ReadResponse : null, Clock, HalfCloseIdleTimeout);
         }
@@ -406,6 +406,69 @@ public sealed class LoopbackProxyBridge(RouteSnapshotStore? routes = null, IUpst
         catch (Exception ex) { Trace.TraceWarning("Error response: {0}", ex.GetType().Name); }
     }
 
+    private static void ShutdownSend(Socket socket)
+    {
+        try { socket.Shutdown(SocketShutdown.Send); }
+        catch (SocketException ex) when (ex.SocketErrorCode is SocketError.NotConnected or SocketError.Shutdown
+            or SocketError.ConnectionReset or SocketError.ConnectionAborted) { /* peer already closed */ }
+        catch (ObjectDisposedException) { /* closed concurrently */ }
+    }
+
+    private sealed class ClientPeerResetException(Exception inner) : IOException("Client socket reset", inner);
+    private sealed class RemotePeerResetException(Exception inner) : IOException("Remote socket reset", inner);
+
+    private static bool IsPeerReset(Exception? ex)
+    {
+        for (var cur = ex; cur != null; cur = cur.InnerException)
+        {
+            if (cur is ClientPeerResetException or RemotePeerResetException) return true;
+            if (cur is SocketException socket && socket.SocketErrorCode is SocketError.ConnectionReset
+                or SocketError.ConnectionAborted or SocketError.Shutdown) return true;
+        }
+        return false;
+    }
+
+    private static Exception? NonCancelFault(Task task)
+    {
+        if (!task.IsFaulted) return null;
+        var inner = task.Exception!.Flatten().InnerExceptions;
+        return inner.FirstOrDefault(e => e is not OperationCanceledException);
+    }
+
+    private static bool IsNormalRelayCompletion(Exception ex, Task first, Task send, Task receive,
+        ProxyRequest request, ConnectionRegistry.Entry? entry, CancellationToken token)
+    {
+        if (token.IsCancellationRequested) return false;
+        if (first.IsCompletedSuccessfully && !send.IsFaulted && !receive.IsFaulted && ex is OperationCanceledException)
+            return true;
+        if (request.OriginHeader != null) return false;
+
+        var sendFault = NonCancelFault(send);
+        var receiveFault = NonCancelFault(receive);
+
+        // One side already sent a clean FIN/EOF; a trailing peer RST is only treated as normal
+        // teardown after bidirectional tunnel data has actually flowed (never mask 0/0 or
+        // request-without-response upstream resets).
+        if (first.IsCompletedSuccessfully)
+        {
+            var trailing = first == send ? receiveFault : sendFault;
+            return trailing == null ||
+                (entry is { Established: true, HasBidirectionalTraffic: true } && IsPeerReset(trailing));
+        }
+
+        // Local client closed its loopback socket with TCP RST after bidirectional CONNECT data
+        // (common on Windows CLI exit or Chromium/Electron HTTP/2 pool eviction). Never mask
+        // abrupt upstream resets or zero-data failures.
+        if (entry is { Established: true, HasBidirectionalTraffic: true })
+        {
+            bool clientReset = sendFault is ClientPeerResetException || receiveFault is ClientPeerResetException;
+            bool otherFault = (sendFault != null && sendFault is not ClientPeerResetException) ||
+                (receiveFault != null && receiveFault is not ClientPeerResetException);
+            return clientReset && !otherFault;
+        }
+        return false;
+    }
+
     internal static async Task ForwardAsync(Stream client, Stream remote, ProxyRequest request,
         Action finishUpstream, Action finishDownstream, CancellationToken token,
         ConnectionRegistry.Entry? entry = null, Func<CancellationToken, Task>? response = null,
@@ -427,8 +490,8 @@ public sealed class LoopbackProxyBridge(RouteSnapshotStore? routes = null, IUpst
         if (!first.IsCompletedSuccessfully || (request.OriginHeader != null && first == receive))
             await relay.CancelAsync();
         try { await Task.WhenAll(send, receive); }
-        catch (OperationCanceledException) when (first.IsCompletedSuccessfully && !token.IsCancellationRequested &&
-            !send.IsFaulted && !receive.IsFaulted) { /* HTTP early completion or half-close idle expiry. */ }
+        catch (Exception ex) when (IsNormalRelayCompletion(ex, first, send, receive, request, entry, token))
+        { /* HTTP early completion, half-close idle expiry, post-EOF peer reset or client close after bidirectional traffic. */ }
     }
 
     private sealed class HalfCloseIdle(CancellationTokenSource relay, TimeProvider clock, TimeSpan timeout)
@@ -480,7 +543,11 @@ public sealed class LoopbackProxyBridge(RouteSnapshotStore? routes = null, IUpst
         public override async ValueTask WriteAsync(ReadOnlyMemory<byte> data, CancellationToken token = default)
         {
             if (!data.IsEmpty) idle?.Read();
-            await output.WriteAsync(data, token);
+            try { await output.WriteAsync(data, token); }
+            catch (Exception ex) when (!token.IsCancellationRequested && IsPeerReset(ex))
+            {
+                throw sending ? new RemotePeerResetException(ex) : new ClientPeerResetException(ex);
+            }
             entry?.Count(data.Length, sending);
         }
 
@@ -520,9 +587,15 @@ public sealed class LoopbackProxyBridge(RouteSnapshotStore? routes = null, IUpst
             // HTTP has an explicit length. Keep the transport open for the response.
             return;
         }
-        using var sink = new RelaySink(output, idle, entry, request != null);
+        bool sending = request != null;
+        using var sink = new RelaySink(output, idle, entry, sending);
         if (request != null && !request.Prefix.IsEmpty) await sink.WriteAsync(request.Prefix, token);
-        await input.CopyToAsync(sink, 16384, token);
+        try { await input.CopyToAsync(sink, 16384, token); }
+        catch (Exception ex) when (!token.IsCancellationRequested &&
+            ex is not (ClientPeerResetException or RemotePeerResetException) && IsPeerReset(ex))
+        {
+            throw sending ? new ClientPeerResetException(ex) : new RemotePeerResetException(ex);
+        }
         finish();
         idle?.Start();
     }

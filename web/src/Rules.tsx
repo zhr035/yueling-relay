@@ -1,6 +1,6 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { ArrowUp, Pencil, Plus, Trash2, WandSparkles } from 'lucide-react'
-import { rpc, type Config, type Group, type Rule } from './rpc'
+import { rpc, type Config, type Group, type Rule, type RuleSupplementPreview } from './rpc'
 
 export type PanelProps = {
   config: Config
@@ -11,10 +11,28 @@ export type PanelProps = {
 }
 
 export function Rules({config, t, run, update, say}: PanelProps) {
-  const { rules, failoverGroups: groups, profiles, uiPreferences } = config.settings
+  const { rules, failoverGroups: groups, profiles, uiPreferences, excludedVendors = [] } = config.settings
   const nodes = profiles.slice(1)
   const [routes, route] = useState<Record<string,string>>({})
-  const selected = Object.entries(routes).filter(([,v])=>v).map(([vendor,v])=>{
+  const [supplement, setSupplement] = useState<RuleSupplementPreview>()
+  const [supplementError, setSupplementError] = useState('')
+  const visibleVendors = (['Codex', 'Claude', 'Antigravity', 'Gemini', 'Cursor'] as const).filter(
+    (v) => !excludedVendors.includes(v),
+  )
+  useEffect(() => {
+    let cancelled = false
+    setSupplementError('')
+    void rpc('rules.previewSupplement')
+      .then((res) => { if (!cancelled) setSupplement(res) })
+      .catch((err: unknown) => {
+        if (!cancelled) {
+          setSupplement(undefined)
+          setSupplementError(err instanceof Error ? err.message : String(err))
+        }
+      })
+    return () => { cancelled = true }
+  }, [rules, excludedVendors.join(',')])
+  const selected = Object.entries(routes).filter(([v, val]) => val && !excludedVendors.includes(v as typeof visibleVendors[number])).map(([vendor,v])=>{
     const [action,targetId] = v.split(':')
     return {vendor,action,targetId}
   })
@@ -39,7 +57,7 @@ export function Rules({config, t, run, update, say}: PanelProps) {
     <section className="card stack compact">
       <h2><WandSparkles/>{t('为不同 AI 工具选择出口','Multi-AI vendor routes')}</h2>
       <p>{t('可单选或组合。其余目标直连，结界防裸连开启时会拒绝直连。','Select one or more. Unmatched traffic goes direct unless Cage blocks direct connections.')}</p>
-      <div className="fields">{['Codex','Claude','Antigravity','Cursor'].map(v=><label key={v}>{v}
+      <div className="fields">{visibleVendors.map(v=><label key={v}>{v}
         <select value={routes[v]??''} onChange={e=>route({...routes,[v]:e.target.value})}>
           <option value="">{t('跳过','Skip')}</option>
           {(['Profile','FailoverGroup'] as const).map(a=><optgroup key={a} label={actions[a]}>
@@ -51,6 +69,55 @@ export function Rules({config, t, run, update, say}: PanelProps) {
           void save(()=>rpc('rules.applyMultiAiPreset',{targets:selected}))
       }}>{t('生成分流规则','Apply routes')}</button>
     </section>
+    {supplementError && (
+      <section role="alert" className="card stack compact">
+        <h2><WandSparkles/>{t('缺失精确域名检测失败','Missing domain check failed')}</h2>
+        <p className="warn">{t(`无法生成补齐预览：${supplementError}`, `Could not preview rule supplement: ${supplementError}`)}</p>
+      </section>
+    )}
+    {supplement && (supplement.additions.length > 0 || (supplement.conflicts?.length ?? 0) > 0 || supplement.exceedsRuleLimit) && (
+      <section className="card stack compact">
+        <h2><WandSparkles/>{t('检测到缺失的精确域名（保留自定义规则）','Missing essential domains detected (preserves custom rules)')}</h2>
+        {supplement.exceedsRuleLimit || (supplement.conflicts?.length ?? 0) > 0 ? (
+          <div role="alert" className="stack compact">
+            <p className="warn">
+              {supplement.exceedsRuleLimit
+                ? t(
+                    `规则数量将超过上限（当前 ${rules.length} / ${supplement.maxRules ?? 2048} 条），已阻止自动补齐。请先删除不需要的规则再重试。`,
+                    `Rule limit would be exceeded (${rules.length} / ${supplement.maxRules ?? 2048} used). Remove unused rules before applying.`,
+                  )
+                : t(
+                    '检测到优先级冲突：自动插入可能覆盖现有的端口自定义规则，已拒绝自动应用。请先调整优先级留出安全区间，或手动添加规则：',
+                    'Priority conflict detected: auto-inserting could override an existing custom port rule. Auto-apply is blocked; adjust priorities or add manually:',
+                  )}
+            </p>
+            {(supplement.conflicts ?? []).map((item, idx) => <small key={idx} className="warn">{item}</small>)}
+          </div>
+        ) : (
+          <>
+            <p>
+              {t(
+                '当前已配置的代理规则缺少以下精确域名；开启结界防直连时，未匹配请求会按策略返回 YL3016：',
+                'Your active split rules are missing these exact domains; with Cage anti-direct leak on, unmatched requests return YL3016:',
+              )}{' '}
+              <code>{supplement.additions.map((r) => r.pattern).join(', ')}</code>
+            </p>
+            <div className="actions">
+              <button
+                className="primary"
+                disabled={supplement.canApply === false}
+                onClick={() => void save(() => rpc('rules.applySupplement'))}
+              >
+                {t(
+                  `一键补齐 ${supplement.additions.length} 条精确域名（不覆盖现有规则）`,
+                  `Add ${supplement.additions.length} exact domains (keep existing rules)`,
+                )}
+              </button>
+            </div>
+          </>
+        )}
+      </section>
+    )}
     <section className="card stack compact">
       <h2><WandSparkles/>{t('OpenAI / Codex 智能分流模板','OpenAI / Codex split routing')}</h2>
       <p>{uiPreferences.personaMode === 'Guardian' ? t('我会把指定域名送到所选节点，其余目标直连。','I’ll route selected domains via this profile and connect directly elsewhere.')
@@ -82,7 +149,7 @@ export function Rules({config, t, run, update, say}: PanelProps) {
         <button type="button" onClick={()=>edit(undefined)}>{t('取消','Cancel')}</button></div>
     </form>}
     <section className="card stack compact">
-      <h2>{t('按顺序检查，只用第一条匹配的规则','First match by priority')} · {rules.length}</h2>
+      <h2>{t('按顺序检查，只用第一条匹配的规则','First match by priority')} · {rules.length} / 2048</h2>
       <p>{t('没有匹配时走当前出口。删除节点或组前，先移除使用它的规则。','Unmatched traffic uses the current route. Remove references before deleting a profile or group.')}</p>
       {[...rules].sort((a,b)=>a.priority-b.priority).map(r=><div key={r.id} className="row line">
         <span className="tag">{r.priority}</span><div className="grow"><h3>{r.name}</h3>

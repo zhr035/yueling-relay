@@ -1,7 +1,9 @@
 import { useState } from 'react'
 import { Copy, Download, FolderOpen, Stethoscope } from 'lucide-react'
-import { rpc, layers as order, type Channel, type Scope, type Report, type Snapshot } from './rpc'
+import { rpc, layers as order, type Channel, type Scope, type Report, type Snapshot, type Vendor } from './rpc'
 import type { PanelProps } from './Rules'
+type NamedVendor = Exclude<Vendor, 'Custom'>
+const allVendors: NamedVendor[] = ['Codex', 'Claude', 'Gemini', 'Antigravity', 'Cursor']
 
 export function Findings({ env, t }: { env?: Snapshot; t: PanelProps['t'] }) {
   const labels: Record<string, string> = {
@@ -40,10 +42,15 @@ export function Doctor({
 }: PanelProps & {
   report?: Report
   channels: Channel[]
-  start: (id: string, vendor: Scope, appKey?: string) => void
+  start: (id: string, vendor: Scope, appKey?: string, excludedVendors?: NamedVendor[]) => void
 }) {
-  const choices: Scope[] = ['All', 'Codex', 'Claude', 'Gemini', 'Antigravity', 'Cursor']
+  const globalExcluded = config.settings.excludedVendors ?? []
+  const [extraExcluded, setExtraExcluded] = useState<NamedVendor[]>([])
+  const excluded = Array.from(new Set([...globalExcluded, ...extraExcluded]))
+  const choices: Scope[] = ['All', ...allVendors.filter((v) => !excluded.includes(v))]
   const [vendor, choose] = useState<Scope>(choices.find((v) => v === report?.scopeVendor) ?? 'All')
+  const effectiveVendor: Scope = choices.includes(vendor) ? vendor : 'All'
+  const allExcluded = choices.length === 1
   const [key, target] = useState(report?.appKey ?? '')
   const [byApp, toggle] = useState(!!report?.appKey)
   const [id, select] = useState(
@@ -135,13 +142,36 @@ export function Doctor({
           {choices.map((v) => (
             <button
               key={v}
-              aria-pressed={v === vendor}
-              className={v === vendor ? 'selected' : ''}
+              aria-pressed={v === effectiveVendor}
+              className={v === effectiveVendor ? 'selected' : ''}
               onClick={() => choose(v)}
             >
-              {v === 'All' ? t('全厂商体检', 'All vendors') : v === 'Codex' ? 'Codex (OpenAI)' : v}
+              {v === 'All' ? t('全厂商体检（已过滤排除项）', 'All included vendors') : v === 'Codex' ? 'Codex (OpenAI)' : v}
             </button>
           ))}
+        </div>
+        <div className="actions">
+          <small>{t('本次排除厂商：', 'Exclude vendors:')}</small>
+          {allVendors.map((v) => {
+            const locked = globalExcluded.includes(v)
+            const checked = excluded.includes(v)
+            return (
+              <label key={v} className="checkline">
+                <input
+                  type="checkbox"
+                  disabled={locked}
+                  checked={checked}
+                  onChange={(e) =>
+                    setExtraExcluded(
+                      e.target.checked ? [...extraExcluded, v] : extraExcluded.filter((x) => x !== v),
+                    )
+                  }
+                />
+                {v}
+                {locked && <small>({t('全局已排除', 'global')})</small>}
+              </label>
+            )
+          })}
         </div>
         <div className="actions">
           <button className={!byApp ? 'selected' : ''} onClick={() => toggle(false)}>
@@ -186,9 +216,10 @@ export function Doctor({
           )}
           <button
             className="primary"
+            disabled={allExcluded}
             onClick={() => {
               show('')
-              start(id, vendor, byApp ? key : undefined)
+              start(id, effectiveVendor, byApp ? key : undefined, excluded)
             }}
           >
             {t('开始体检', 'Run checks')}
@@ -248,6 +279,12 @@ export function Doctor({
             · {new Date(report.checkedAt).toLocaleString()} ·{' '}
             {config.settings.profiles.find((p) => p.id === report.profileId)?.name ?? '—'} ·{' '}
             {bindings[report.bindingState]}
+            {report.excludedVendors && report.excludedVendors.length > 0 && (
+              <>
+                {' '}
+                · {t('已排除厂商（未探测）', 'Excluded (not probed)')}: {report.excludedVendors.join(', ')}
+              </>
+            )}
           </p>
           <Findings env={report.environment ?? undefined} t={t} />
           <div className="vendorGrid">

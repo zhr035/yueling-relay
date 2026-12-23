@@ -9,7 +9,7 @@ globalThis.window = {}
 const server = await createServer({
   configFile: false,
   esbuild: { jsx: 'automatic' },
-  server: { middlewareMode: true, hmr: false, watch: null },
+  server: { middlewareMode: true, hmr: false, ws: false, watch: null },
   optimizeDeps: { noDiscovery: true },
 })
 after(async () => {
@@ -34,7 +34,7 @@ const render = (component, props) => renderToStaticMarkup(createElement(componen
 
 test('bootstrap, partial preferences, discovery and external launch boundary', async () => {
   const init = await rpc('system.getBootstrap')
-  assert.equal(init.version, '2.2.0')
+  assert.equal(init.version, '2.2.1')
   const updated = await rpc('settings.update', { onboardingCompleted: true })
   assert.equal(updated.settings.uiPreferences.language, 'zh-CN')
   assert.equal(updated.settings.uiPreferences.onboardingCompleted, true)

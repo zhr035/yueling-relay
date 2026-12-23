@@ -9,6 +9,18 @@ namespace YueLingRelay.ProxyEngine;
 
 public sealed class IpPurityChecker(IUpstreamConnector connector, HttpMessageHandler? handler = null)
 {
+    internal sealed record VendorProbeSpec(AiVendor Vendor, string DisplayName, string Url, string? EdgeTraceHost = null);
+
+    internal static readonly VendorProbeSpec[] DefaultVendorProbes =
+    [
+        new(AiVendor.Claude, "Claude", "https://api.anthropic.com/v1/models", "claude.ai"),
+        new(AiVendor.Codex, "Codex (OpenAI)", "https://api.openai.com/v1/models", "chatgpt.com"),
+        new(AiVendor.Gemini, "Gemini", "https://generativelanguage.googleapis.com/"),
+        new(AiVendor.Antigravity, "Antigravity", "https://cloudcode-pa.googleapis.com/"),
+        new(AiVendor.Cursor, "Cursor", "https://api2.cursor.sh/")
+    ];
+
+    internal VendorProbeSpec[]? VendorProbes { get; init; }
     private const string Disclaimer = "第三方风险预估仅供参考，非厂商官方封禁裁决。匿名探测仅反映当前网络可达性，不保证账号或模型可用。";
     private sealed record Probe(int? Code, string Body, long Ms);
     private sealed record Edge(string? Ip = null, string? Loc = null, string? Colo = null);
@@ -31,9 +43,13 @@ public sealed class IpPurityChecker(IUpstreamConnector connector, HttpMessageHan
         value?.Length == size && value.All(char.IsAsciiLetter) ? value.ToUpperInvariant() : null;
 
     public async Task<IpPurityReport> CheckAsync(Profile profile, IPEndPoint? listener = null,
-        string? appKey = null, string? apiKey = null, CancellationToken ct = default)
+        string? appKey = null, string? apiKey = null, CancellationToken ct = default,
+        AiVendor[]? excludedVendors = null)
     {
         profile.Validate();
+        var excluded = (excludedVendors ?? []).Distinct().ToArray();
+        if (excluded.Any(v => !Enum.IsDefined(v) || v == AiVendor.Custom))
+            throw new ArgumentException("Invalid excluded vendor");
         var route = profile.ToRoute();
         async Task<Probe> Fetch(string url, bool head = false, bool body = false)
         {
@@ -124,19 +140,26 @@ public sealed class IpPurityChecker(IUpstreamConnector connector, HttpMessageHan
                 probe.Code is int n ? $"{state} (HTTP {n})" : state.ToString());
         }
 
+        var activeProbes = (VendorProbes ?? DefaultVendorProbes)
+            .Where(p => !excluded.Contains(p.Vendor)).ToArray();
         var intelTask = Lookup();
-        var claude = TraceEdge("claude.ai");
-        var openai = TraceEdge("chatgpt.com");
-        var services = Task.WhenAll(
-            Service(AiVendor.Claude, "Claude", "https://api.anthropic.com/v1/models", claude),
-            Service(AiVendor.Codex, "Codex (OpenAI)", "https://api.openai.com/v1/models", openai),
-            Service(AiVendor.Gemini, "Gemini", "https://generativelanguage.googleapis.com/"),
-            Service(AiVendor.Antigravity, "Antigravity", "https://cloudcode-pa.googleapis.com/"),
-            Service(AiVendor.Cursor, "Cursor", "https://api2.cursor.sh/"));
-        await Task.WhenAll(intelTask, claude, openai, services);
+        var edges = new List<Task<Edge>>();
+        var serviceTasks = new List<Task<AiAvailabilityCheck>>();
+        foreach (var item in activeProbes)
+        {
+            Task<Edge>? trace = null;
+            if (item.EdgeTraceHost != null)
+            {
+                trace = TraceEdge(item.EdgeTraceHost);
+                edges.Add(trace);
+            }
+            serviceTasks.Add(Service(item.Vendor, item.DisplayName, item.Url, trace));
+        }
+        var services = Task.WhenAll(serviceTasks);
+        await Task.WhenAll([intelTask, .. edges, services]);
         ct.ThrowIfCancellationRequested();
         var data = await intelTask;
-        var edge = await claude;
+        var edge = edges.Count > 0 ? await edges[0] : new Edge();
         int? score = 100 - data?.Risk;
         var grade = data switch
         {
@@ -152,7 +175,7 @@ public sealed class IpPurityChecker(IUpstreamConnector connector, HttpMessageHan
             data?.Residential, data?.Hosting, data?.Proxy, data?.Tor, data?.Abuser, data?.Risk, score, grade,
             data?.Source ?? "Unknown", data?.Deep ?? false, edge.Ip, edge.Loc, edge.Colo,
             edge.Ip == null || data == null ? null : data.Ip == edge.Ip, await services, DateTimeOffset.UtcNow,
-            data == null ? "ExitIntelUnavailable" : null, Disclaimer);
+            data == null ? "ExitIntelUnavailable" : null, Disclaimer, excluded);
     }
 
     private static Intel? Parse(JsonElement root, string source, string? key)

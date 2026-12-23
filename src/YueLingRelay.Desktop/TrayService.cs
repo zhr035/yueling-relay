@@ -89,7 +89,8 @@ internal sealed class TrayService : IDisposable
             launch.Text = T("启动 AI 应用", "Launch AI");
             launch.Enabled = !locked;
             while (launch.DropDownItems.Count > 0) launch.DropDownItems[0].Dispose();
-            foreach (var app in apps().Where(i => i.IsCli || i.Capabilities.SupportsAliasLaunch || i.Capabilities.SupportsExeLaunch))
+            foreach (var app in apps().Where(i => !config.IsInstallationExcluded(i) &&
+                (i.IsCli || i.Capabilities.SupportsAliasLaunch || i.Capabilities.SupportsExeLaunch)))
             {
                 var target = app.AppUserModelId ?? app.Executable;
                 var label = (app.DisplayName ?? app.Vendor.ToString()) + " · " + System.IO.Path.GetFileName(app.Executable);

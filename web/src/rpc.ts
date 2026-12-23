@@ -8,6 +8,14 @@ export type Rule = {
   action: 'Direct' | 'Profile' | 'FailoverGroup' | 'Reject'
   targetId?: string | null
 }
+export type RuleSupplementPreview = {
+  additions: Rule[]
+  coveredVendors: string[]
+  conflicts?: string[]
+  exceedsRuleLimit?: boolean
+  maxRules?: number
+  canApply?: boolean
+}
 export type Group = { id: string; name: string; profileIds: string[]; allowDirectFallback: boolean }
 export type Hotkeys = { enabled: boolean; toggleWindow: string; toggleBridge: string }
 export type Health = Record<string, { state: string; error?: string; failures: number; observed: boolean }>
@@ -77,6 +85,7 @@ export type Report = {
   endpoints: Endpoint[]
   scopeVendor: string | null
   appKey: string | null
+  excludedVendors?: Exclude<Vendor, 'Custom'>[]
   vendorSummaries: {
     vendor: Vendor
     vendorName: string
@@ -311,6 +320,11 @@ export type Channel = Pick<ChannelConfig, 'appKey' | 'displayName' | 'vendor' | 
     externalInstanceDetected: boolean
     managedPid: number | null
     lastLaunchedAtUtc: string | null
+    effectiveRulesCount?: number
+    effectiveGlobalRules?: boolean
+    launchedBridgeAddress?: string | null
+    staleListenerPort?: boolean
+    explicitProxyArgSupported?: boolean
   }
 export type Lifecycle = 'Active' | 'Paused' | 'CanceledUntilExpiry' | 'Trial' | 'Expired'
 export type Plan = {
@@ -336,7 +350,7 @@ export type Plan = {
 }
 export type Source = {
   source: string
-  availability: 'Available' | 'NoRecords' | 'DirectoryMissing' | 'ParsePartial' | 'Unavailable'
+  availability: 'Available' | 'NoRecords' | 'DirectoryMissing' | 'ParsePartial' | 'Unavailable' | 'Excluded'
   confidence: 'ExactIncremental' | 'Estimated' | 'ActivityOnly' | 'Unknown'
   lastEventAtUtc: string | null
   filesScanned: number
@@ -402,6 +416,7 @@ export type Usage = {
   codexStatus: Source | null
   claudeStatus: Source | null
   geminiStatus: Source | null
+  excludedVendors?: Exclude<Vendor, 'Custom'>[]
   pricingTable: Pricing | null
   forecast: Forecast | null
   models: {
@@ -440,6 +455,7 @@ export type Config = {
     uiPreferences: Prefs
     profiles: Profile[]
     customInstallations: string[]
+    excludedVendors?: Exclude<Vendor, 'Custom'>[]
   }
   warning?: { code: string; quarantinePath: string; restoredBackup: boolean } | null
 }
@@ -468,6 +484,7 @@ export type LaunchOutcome = {
   protection: Protection
   protectionReason: Reason
   singleInstanceReused: boolean
+  explicitProxyArgInjected?: boolean
 }
 export type VersionInfo = {
   version: string
@@ -529,6 +546,7 @@ export type IpPurityReport = {
   checkedAtUtc: string
   error: string | null
   disclaimer: string
+  excludedVendors?: Exclude<Vendor, 'Custom'>[]
 }
 
 export type UpdateRouteMode = 'ProxyFirst' | 'DirectGitHub' | 'Mirror'
@@ -597,7 +615,10 @@ export type UpdateDownloadStatus = {
 type Check = [{ routeMode?: UpdateRouteMode } | undefined, UpdateCheckResult]
 type Empty = Record<string, never> | undefined
 export type WaveAMethods = {
-  'purity.check': [{ profileId?: string; appKey?: string } | undefined, IpPurityReport]
+  'purity.check': [
+    { profileId?: string; appKey?: string; excludedVendors?: Exclude<Vendor, 'Custom'>[] } | undefined,
+    IpPurityReport,
+  ]
   'purity.setApiKey': [{ apiKey: string; clear?: false } | { clear: true }, SettingsResult]
   'updates.savePreferences': [ReleasePreferences, SettingsResult]
   'updates.check': Check
@@ -637,9 +658,17 @@ export type ImportPreview = {
 }
 type Target = { appKey?: string }
 type Changed = { config: Config; status: Channel }
-type OptionalPrefs = Partial<Pick<Prefs, 'budgetCurrency' | 'onboardingCompleted'>> & { hotkeys?: Hotkeys }
+type OptionalPrefs = Partial<Pick<Prefs, 'budgetCurrency' | 'onboardingCompleted'>> & {
+  hotkeys?: Hotkeys
+  excludedVendors?: Exclude<Vendor, 'Custom'>[]
+}
 type PreferencesPatch = OptionalPrefs &
-  ({ budgetCurrency: string } | { onboardingCompleted: boolean } | { hotkeys: Hotkeys })
+  (
+    | { budgetCurrency: string }
+    | { onboardingCompleted: boolean }
+    | { hotkeys: Hotkeys }
+    | { excludedVendors: Exclude<Vendor, 'Custom'>[] }
+  )
 type UpdatePreferences = Omit<Prefs, 'budgetCurrency' | 'onboardingCompleted'> & OptionalPrefs
 export type Methods = WaveAMethods & {
   'channels.list': [undefined, Channel[]]
@@ -675,6 +704,8 @@ export type Methods = WaveAMethods & {
   'subscriptions.delete': [{ id: string }, Config]
   'subscriptions.renew': [{ id: string }, Config]
   'rules.applyMultiAiPreset': [{ targets: { vendor: string; action: string; targetId: string }[] }, Config]
+  'rules.previewSupplement': [undefined, RuleSupplementPreview]
+  'rules.applySupplement': [undefined, Config]
   'discovery.scan': [undefined, Scan]
   'discovery.pickExecutable': [undefined, { path?: string }]
   'discovery.addCustom': [{ path: string }, Config]
@@ -692,7 +723,10 @@ export type Methods = WaveAMethods & {
   'failover.delete': [{ id: string }, Config]
   'failover.health': [undefined, Health]
   'diagnostics.run': [
-    ({ id: string; appKey?: string } | { id?: string; appKey: string }) & { vendor?: Scope },
+    ({ id: string; appKey?: string } | { id?: string; appKey: string }) & {
+      vendor?: Scope
+      excludedVendors?: Exclude<Vendor, 'Custom'>[]
+    },
     Report,
   ]
   'diagnostics.exportReport': [undefined, { fileName: string; markdown: string }]
@@ -789,6 +823,7 @@ export const initial: Config = {
     },
     profiles: [{ id: 'direct', name: 'Direct', host: '', port: 0, protocol: 'Direct', notes: '' }],
     customInstallations: [],
+    excludedVendors: [],
   },
 }
 const simulation = preview

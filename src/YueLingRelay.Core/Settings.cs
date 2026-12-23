@@ -60,6 +60,58 @@ public sealed record RelaySettings(int SchemaVersion, UiPreferences UiPreference
     public bool HasIpPurityApiKey { get; init; }
     public UpdatePreferences UpdatePreferences { get; init; } = new();
     public Hotkeys Hotkeys { get; init; } = new();
+    public AiVendor[] ExcludedVendors { get; init; } = [];
+
+    public bool IsVendorExcluded(AiVendor vendor) =>
+        vendor != AiVendor.Custom && ExcludedVendors.Contains(vendor);
+
+    // Pure string inspection (no disk I/O) to classify known vendor executables/install dirs even when registered as Custom.
+    public static AiVendor InferVendorFromPath(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return AiVendor.Custom;
+        var stem = Path.GetFileNameWithoutExtension(path);
+        if (stem.Equals("claude", StringComparison.OrdinalIgnoreCase)) return AiVendor.Claude;
+        if (stem.Equals("codex", StringComparison.OrdinalIgnoreCase)) return AiVendor.Codex;
+        if (stem.Equals("antigravity", StringComparison.OrdinalIgnoreCase) ||
+            stem.Equals("agy", StringComparison.OrdinalIgnoreCase)) return AiVendor.Antigravity;
+        if (stem.Equals("gemini", StringComparison.OrdinalIgnoreCase)) return AiVendor.Gemini;
+        if (stem.Equals("cursor", StringComparison.OrdinalIgnoreCase)) return AiVendor.Cursor;
+
+        var segments = path.Split(['\\', '/'], StringSplitOptions.RemoveEmptyEntries);
+        for (int i = 0; i < segments.Length - 1; i++)
+        {
+            var seg = segments[i];
+            if (seg.Equals("AnthropicClaude", StringComparison.OrdinalIgnoreCase) ||
+                seg.Equals("Claude", StringComparison.OrdinalIgnoreCase) ||
+                seg.Equals("claude-code", StringComparison.OrdinalIgnoreCase) ||
+                seg.Equals("@anthropic-ai", StringComparison.OrdinalIgnoreCase) ||
+                seg.StartsWith("Anthropic.Claude_", StringComparison.OrdinalIgnoreCase) ||
+                seg.StartsWith("Claude_", StringComparison.OrdinalIgnoreCase))
+                return AiVendor.Claude;
+            if (seg.Equals("OpenAI.Codex", StringComparison.OrdinalIgnoreCase) ||
+                seg.Equals("Codex", StringComparison.OrdinalIgnoreCase) ||
+                seg.StartsWith("OpenAI.Codex_", StringComparison.OrdinalIgnoreCase))
+                return AiVendor.Codex;
+            if (seg.Equals("Antigravity", StringComparison.OrdinalIgnoreCase))
+                return AiVendor.Antigravity;
+            if (seg.Equals("gemini-cli", StringComparison.OrdinalIgnoreCase))
+                return AiVendor.Gemini;
+            if (seg.Equals("cursor", StringComparison.OrdinalIgnoreCase))
+                return AiVendor.Cursor;
+        }
+        return AiVendor.Custom;
+    }
+
+    public bool IsCustomPathExcluded(string? path) => IsVendorExcluded(InferVendorFromPath(path));
+
+    public bool IsInstallationExcluded(AppInstallation app) =>
+        IsVendorExcluded(app.Vendor) ||
+        (app.Vendor == AiVendor.Custom &&
+         (IsCustomPathExcluded(app.Executable) || IsCustomPathExcluded(app.AliasPath)));
+
+    public bool IsChannelExcluded(ClientChannelConfig channel) =>
+        IsVendorExcluded(channel.Vendor) ||
+        (channel.Vendor == AiVendor.Custom && IsCustomPathExcluded(channel.AppKey));
 
     public RouteSnapshot Snapshot() => Profiles.Single(x => x.Id == ActiveProfileId).ToRoute() with
     {
@@ -70,10 +122,11 @@ public sealed record RelaySettings(int SchemaVersion, UiPreferences UiPreference
 
     public RouteSnapshot SnapshotFor(ClientChannelConfig? channel)
     {
-        if (channel?.ProfileId == null) return Snapshot();
-        var selected = this with { ActiveProfileId = channel.ProfileId };
-        return channel.UseGlobalRules ? selected.Snapshot() :
-            Profiles.Single(p => p.Id == channel.ProfileId).ToRoute();
+        if (channel is not { IsolateBridge: true }) return Snapshot();
+        var profileId = channel.ProfileId ?? ActiveProfileId;
+        return channel.UseGlobalRules
+            ? (this with { ActiveProfileId = profileId }).Snapshot()
+            : Profiles.Single(p => p.Id == profileId).ToRoute();
     }
 
     public static RelaySettings Default => new(1, UiPreferences.Default, "direct", [Profile.Direct], []);
@@ -88,6 +141,10 @@ public sealed record RelaySettings(int SchemaVersion, UiPreferences UiPreference
             !Profiles.Any(p => p.Id == ActiveProfileId) || CustomInstallations is not { Length: <= 128 } ||
             CustomInstallations.Distinct(StringComparer.OrdinalIgnoreCase).Count() != CustomInstallations.Length)
             throw new ArgumentException("Invalid settings");
+        if (ExcludedVendors is not { Length: <= 16 } ||
+            ExcludedVendors.Any(v => !Enum.IsDefined(v) || v == AiVendor.Custom) ||
+            ExcludedVendors.Distinct().Count() != ExcludedVendors.Length)
+            throw new ArgumentException("Invalid excluded vendors");
         foreach (var p in Profiles) p.Validate();
         if (CagePolicy == null || Subscriptions is not { Length: <= 512 } ||
             Subscriptions.Any(x => x == null) || Subscriptions.DistinctBy(x => x.Id).Count() != Subscriptions.Length)

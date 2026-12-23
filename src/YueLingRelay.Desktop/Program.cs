@@ -265,10 +265,38 @@ public sealed class RelayWindow : Window, IDesktopActions
         e.Cancel = true;
         if (closing.IsCancellationRequested) return;
         if (!exiting && rpc.Store.Current.UiPreferences.MinimizeToTrayOnClose) { Hide(); return; }
-        if (!updateLaunched && pool.GetCombinedConnectionsSnapshot().ActiveCount > 0 && MessageBox.Show(this,
-            rpc.Store.Current.UiPreferences.Language == "en-US" ? "Disconnect active tunnels and exit?" : "退出将断开活跃连接，确定退出吗？",
-            Title, MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
-        { exiting = false; return; }
+        int activeCount = pool.GetCombinedConnectionsSnapshot().ActiveCount;
+        ManagedClientDependency[] dependentClients = [];
+        if (!updateLaunched)
+        {
+            bool inspectFailed = false;
+            try
+            {
+                using var inspect = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                dependentClients = await rpc.GetRunningDependentClientsAsync(inspect.Token);
+            }
+            catch (Exception ex)
+            {
+                inspectFailed = true;
+                System.Diagnostics.Trace.TraceWarning("Shutdown client check: {0}", ex.GetType().Name);
+            }
+            var lang = rpc.Store.Current.UiPreferences.Language;
+            var prompt = ManagedProcessTracker.EvaluateExitPrompt(activeCount, dependentClients, lang);
+            if (!prompt.ShouldPrompt && inspectFailed && rpc.HasTrackedBridgeLaunches)
+                prompt = new(true, lang == "en-US"
+                    ? "Unable to verify whether managed AI clients launched from Relay are still running. Exiting will close all Relay listener ports and will not close your apps automatically.\n\nExit YueLing Relay anyway?"
+                    : "无法确认由月玲启动的受管 AI 客户端是否仍在运行。退出将关闭所有月玲监听端口，且不会自动关闭你的应用。\n\n确定仍要彻底退出月玲灵枢吗？");
+            if (prompt.ShouldPrompt && MessageBox.Show(this, prompt.Message, Title,
+                MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
+            { exiting = false; return; }
+        }
+        try
+        {
+            await Task.Run(() => new RedactingLogStore(Path.Combine(dataRoot, "logs"))
+                .Append($"host.shutdown releasingPool activeTunnels={activeCount} dependentClients={dependentClients.Length}"))
+                .WaitAsync(TimeSpan.FromSeconds(1));
+        }
+        catch (Exception ex) { System.Diagnostics.Trace.TraceWarning("Shutdown log: {0}", ex.GetType().Name); }
         tray?.Dispose();
         closing.Cancel();
         await Task.Yield();

@@ -8,6 +8,7 @@ const n = (num: number) => num.toLocaleString()
 function value(t: Text, s: Source | null, total: number) {
   if (!s || s.availability === 'DirectoryMissing' || s.availability === 'Unavailable')
     return t('未知', 'Unknown')
+  if (s.availability === 'Excluded') return t('已排除（未扫描）', 'Excluded (not scanned)')
   if (s.availability === 'NoRecords') return t('0（近 30 天无记录）', '0 (no records in 30 days)')
   return (s.confidence === 'Estimated' ? '≈ ' : '') + n(total)
 }
@@ -19,6 +20,7 @@ function SourceInfo({ s, t }: { s: Source | null; t: Text }) {
     DirectoryMissing: t('未发现目录', 'Directory missing'),
     ParsePartial: t('部分跳过', 'Partially parsed'),
     Unavailable: t('检测失败', 'Scan failed'),
+    Excluded: t('已按厂商排除（未扫描）', 'Excluded (not scanned)'),
   }
   const confidence = {
     ExactIncremental: t('精确增量', 'Exact increments'),

@@ -8,12 +8,17 @@ import {
   type Vendor,
 } from './rpc'
 export const version: VersionInfo = {
-  version: '2.2.0',
+  version: '2.2.1',
   upgradeNoteZh: '升级前请备份配置，导入后重新输入代理凭据。',
   upgradeNoteEn: 'Back up first and re-enter proxy credentials after import.',
   rollbackNoteZh: '回退请使用原版本配置快照。',
   rollbackNoteEn: 'Use a matching snapshot to roll back.',
   changelog: [
+    {
+      version: '2.2.1',
+      highlightsZh: ['Google/Cursor 规则补齐与独立通道规则继承修复', '桌面动态代理参数、退出保护与按厂商排除'],
+      highlightsEn: ['Google/Cursor rule supplement and isolated-channel rule inheritance', 'Dynamic desktop proxy arg, exit dependency protection and vendor exclusions'],
+    },
     {
       version: '2.2.0',
       highlightsZh: ['一键启动与剩余额度', '出口 IP 检测与应用内更新'],
@@ -82,9 +87,10 @@ export function diagnose(
   profileId: string,
   bindingState: Status['bindingState'],
   appKey?: string,
+  excludedVendors: Exclude<Vendor, 'Custom'>[] = [],
 ): Report {
   const vendorSummaries: Report['vendorSummaries'] = vendors
-    .filter((v) => scope === 'All' || scope === v)
+    .filter((v) => !excludedVendors.includes(v) && (scope === 'All' || scope === v))
     .map((vendor) => {
       const auth = vendor === 'Claude' && profileId !== 'direct'
       const http = { Codex: 401, Claude: 200, Gemini: 429, Antigravity: 403, Cursor: 200 }[vendor]
@@ -135,6 +141,7 @@ export function diagnose(
     bindingState,
     appKey: appKey ?? null,
     scopeVendor: scope,
+    excludedVendors,
     environment: {
       process: [],
       user: [],

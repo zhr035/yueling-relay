@@ -179,7 +179,7 @@ public sealed class CageTests
         var rules = RoutingRulePresets.CreateMultiAiPreset(new(AiVendor.Codex, RuleAction.Profile, "a"),
             new(AiVendor.Claude, RuleAction.FailoverGroup, "b"), new(AiVendor.Cursor, RuleAction.Profile, "c"),
             new(AiVendor.Antigravity, RuleAction.Profile, "d"));
-        Assert.Equal(19, rules.Length);
+        Assert.Equal(23, rules.Length);
         Assert.Equal("a", RuleMatcher.Match(rules, "ws.chatgpt.com", 443)!.TargetId);
         Assert.Equal(RuleAction.FailoverGroup, RuleMatcher.Match(rules, "api.anthropic.com", 443)!.Action);
         Assert.Equal("c", RuleMatcher.Match(rules, "api2.cursor.sh", 443)!.TargetId);

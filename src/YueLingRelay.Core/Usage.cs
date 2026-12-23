@@ -75,9 +75,12 @@ public sealed record Activity(string Source, int Entries, int Day, int Week, int
 public sealed record UsageReport(DateTimeOffset ScannedAt, UsageWindows Codex, RateLimits? RateLimits,
     UsageWindows Claude, ModelUsage[] Models, Activity[] Activity, SubscriptionStatus[] Subscriptions, int Skipped,
     UsageSourceStatus? CodexStatus = null, UsageSourceStatus? ClaudeStatus = null, UsageSourceStatus? GeminiStatus = null,
-    PricingTableInfo? PricingTable = null, SubscriptionForecast? Forecast = null);
+    PricingTableInfo? PricingTable = null, SubscriptionForecast? Forecast = null, AiVendor[]? ExcludedVendors = null)
+{
+    public AiVendor[] ExcludedVendors { get; init; } = ExcludedVendors ?? [];
+}
 
-public enum MetricAvailability { Available, NoRecords, DirectoryMissing, ParsePartial, Unavailable }
+public enum MetricAvailability { Available, NoRecords, DirectoryMissing, ParsePartial, Unavailable, Excluded }
 public enum DataConfidence { ExactIncremental, Estimated, ActivityOnly, Unknown }
 public sealed record UsageSourceStatus(string Source, MetricAvailability Availability, DataConfidence Confidence,
     DateTimeOffset? LastEventAtUtc, int FilesScanned, int EventsParsed, int SkippedLines, string? Note);
