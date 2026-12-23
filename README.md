@@ -5,8 +5,8 @@
 月玲灵枢只给从这里启动的工具传入代理设置。你需要自备节点，日常使用不改系统代理。</p>
 
 <p align="center">
-  <a href="https://github.com/zhr035/yueling-relay/releases/latest"><img height="38" alt="下载 Windows 安装包 (.exe) · 推荐" src="https://img.shields.io/badge/Windows_安装包_Setup.exe_·_推荐-6940B5?style=for-the-badge"></a>
-  <a href="https://github.com/zhr035/yueling-relay/releases/latest"><img height="38" alt="下载绿色便携版 (.zip)" src="https://img.shields.io/badge/免安装_portable.zip-413961?style=for-the-badge"></a>
+  <a href="https://github.com/zhr035/yueling-relay/releases/tag/v2.2.1"><img height="38" alt="下载 v2.2.1 预发布版 Windows 安装包 (.exe)" src="https://img.shields.io/badge/v2.2.1_预发布_·_Setup.exe_安装包-6940B5?style=for-the-badge"></a>
+  <a href="https://github.com/zhr035/yueling-relay/releases/tag/v2.2.1"><img height="38" alt="下载 v2.2.1 预发布版绿色便携包 (.zip)" src="https://img.shields.io/badge/v2.2.1_预发布_·_portable.zip_便携版-413961?style=for-the-badge"></a>
 </p>
 
 <p align="center">
@@ -15,13 +15,13 @@
   <img alt="Windows x64" src="https://img.shields.io/badge/Windows-x64-65559C">
   <a href="SECURITY.md"><img alt="Security" src="https://img.shields.io/badge/Security-Policy-21796B"></a>
 </p>
-<p align="center"><a href="#start">三步上手</a> · <a href="#features">实机验收与限制</a> · <a href="#faq">常见问题</a> · <a href="docs/USER-GUIDE.md">完整指南</a> · <a href="#english">English</a></p>
+<p align="center"><a href="#start">三步上手</a> · <a href="#features">实机验收与限制</a> · <a href="#faq">常见问题</a> · <a href="docs/USER-GUIDE.md">完整指南</a> · <a href="CHANGELOG.md">变更日志</a> · <a href="#english">English</a></p>
 
-**[下载 Windows 安装包 Setup.exe](https://github.com/zhr035/yueling-relay/releases/latest)　｜　[下载便携包 portable.zip](https://github.com/zhr035/yueling-relay/releases/latest)**
+**[下载 v2.2.1 Pre-release（含 Setup.exe 与 portable.zip）](https://github.com/zhr035/yueling-relay/releases/tag/v2.2.1)　｜　[稳定版 Latest (v2.1.0)](https://github.com/zhr035/yueling-relay/releases/latest)　｜　[全部发行版](https://github.com/zhr035/yueling-relay/releases)**
 
-两个入口都打开最新发行页。在 **Assets** 按文件名末尾选择对应包，实际版本以发行页为准。适用 Windows 10 2004 及以上或 Windows 11 x64，需要 WebView2 Runtime。
+`Setup.exe` 安装包、应用内更新、IP 纯净度检测、Google/Cursor 规则补齐、桌面动态 `--proxy-server` 及按厂商排除功能位于 **`v2.2.1`（Pre-release）**。在对应发行页 **Assets** 按文件名末尾选择安装包或便携包。适用 Windows 10 2004 及以上或 Windows 11 x64，需要 WebView2 Runtime。
 
-> **以下六张截图和演示 GIF 均为 v2.2.0 前端模拟数据预览，非实机联网截图。** IP、检测结果、额度、通道状态和示例更新版本都来自内置演示，不能作为客户端兼容或发行证明。
+> **以下六张截图和演示 GIF 均为 v2.2.0 界面前端模拟数据预览，非实机联网截图。** IP、检测结果、额度、通道状态和示例更新版本都来自内置演示，不能作为客户端兼容或发行证明。`v2.2.1` 在此基础上新增了缺失精确域名无损补齐（含冲突与 2048 上限保护）、独立通道规则继承修复、Antigravity Desktop 动态 `--proxy-server`、退出依赖提示及全入口按厂商排除。
 
 ![模拟预览 · 首页一键启动、通道证据和剩余额度](docs/media/home-quickstart.png)
 
@@ -37,7 +37,7 @@
 <a id="features"></a>
 ## 实机验收与限制
 
-**v2.2.x 仍处于 Pre-release，尚未通过全部桌面客户端的完整实机验收。** 以下按 2026-12-23 Windows 实机首轮测试及修复后 Codex 复验边界如实记录当前状态（未实测项标为「未测试」，TCP 采样不覆盖极短连接、IPv6、UDP 及上游最终节点选择）：
+**v2.2.1 仍处于 Pre-release，尚未通过全部桌面客户端的完整实机验收。** 以下按 2026-12-23 Windows 实机首轮测试及修复后 Codex 复验边界如实记录当前状态（未实测项标为「未测试」，TCP 采样不覆盖极短连接、IPv6、UDP 及上游最终节点选择）：
 
 | 客户端 | 2026-12-23 实测与修复复验观察 | 仍待实机验收范围 |
 | --- | --- | --- |
@@ -108,11 +108,11 @@
 <details>
 <summary>🔐 进阶校验：手动验证安装包 SHA-256 与 GitHub SLSA 构建来源证明</summary>
 
-以下以 v2.2.0 为例。请将标签换成实际发布版本，从同一发行页下载安装包、便携包和 `SHA256SUMS.txt`。在三份文件所在目录打开 PowerShell，先配置好 [GitHub CLI](https://cli.github.com/)。以下脚本同时检查两行摘要和三份文件的来源。任何一步失败都请停止运行或解压，参阅[安全策略](SECURITY.md)。
+以下以 v2.2.1 为例。请将标签换成实际发布版本，从同一发行页下载安装包、便携包和 `SHA256SUMS.txt`。在三份文件所在目录打开 PowerShell，先配置好 [GitHub CLI](https://cli.github.com/)。以下脚本同时检查两行摘要和三份文件的来源。任何一步失败都请停止运行或解压，参阅[安全策略](SECURITY.md)。
 
 ```powershell
 $ErrorActionPreference = 'Stop'
-$tag = 'v2.2.0'
+$tag = 'v2.2.1'
 $repo = 'zhr035/yueling-relay'
 $setup = "YueLingRelay-$tag-win-x64-Setup.exe"
 $zip = "YueLingRelay-$tag-win-x64-portable.zip"
@@ -165,11 +165,11 @@ foreach ($asset in @($setup, $zip, 'SHA256SUMS.txt')) {
 
 YueLing Relay supplies per-app proxy settings on Windows x64. Bring your own proxy. All screenshots and the GIF show simulated data, including the update and verification results.
 
-1. [Download](https://github.com/zhr035/yueling-relay/releases/latest) and [verify](SECURITY.md) Setup.exe or portable.zip. Use Windows 10 2004+ or 11 with WebView2. Run Setup or extract the entire ZIP and open `YueLingRelay.Desktop.exe`. Exit the old edition before upgrading. Both share settings and DPAPI credentials. Never run them together.
+1. [Download v2.2.1 Pre-release](https://github.com/zhr035/yueling-relay/releases/tag/v2.2.1) (Setup.exe & portable.zip) or [stable Latest v2.1.0](https://github.com/zhr035/yueling-relay/releases/latest), and [verify](SECURITY.md) digests and SLSA provenance. Use Windows 10 2004+ or 11 with WebView2. Run Setup or extract the entire ZIP and open `YueLingRelay.Desktop.exe`. Exit the old edition before upgrading. Both share settings and DPAPI credentials. Never run them together.
 2. Add a profile in **Proxies & IP checks**. Check the source and time. Routing or CDNs can lead to different exit IPs without proving a DNS leak. Anonymous probes check connectivity, TLS and HTTP only. They read no login credentials and consume no model quota. Respect providers’ terms and regional and account policies. No account access or protection is promised.
-3. Choose **Home · One-click launch**, start the client and check new tunnels in **Connections**. **Channel traffic observed** requires a verified exit and new isolated traffic on the current route after launch. Process identity stays unconfirmed. Exit old instances first. Electron and Chromium clients may ignore proxy variables. Cage Guard checks every 120 seconds by default. An unavailable source pauses new connections while existing tunnels may remain open.
+3. Choose **Home · One-click launch**, start the client and check new tunnels in **Connections**. **Channel traffic observed** requires a verified exit and new isolated traffic on the current route after launch. Process identity stays unconfirmed. Exit old instances first. Electron and Chromium clients may ignore proxy variables; `v2.2.1` passes dynamic `--proxy-server=http://127.0.0.1:<port>` only for verified standalone `Antigravity Desktop` bridge launches, adds conflict-safe Google/Cursor exact-domain rule supplements, warns before exit when managed clients still depend on Relay ports (even at 0 active tunnels), and supports global/per-run vendor exclusions. Cage Guard checks every 120 seconds by default. An unavailable source pauses new connections while existing tunnels may remain open.
 
-[Windows acceptance matrix](#features) — Full live tests remain outstanding for all eight clients. Only the offline Gemini CLI 0.72.0 proxy component on Node 24.19.0 passed loopback CONNECT, temporary authentication and revocation on exit. Other local processes may use unauthenticated desktop and shared listeners. Plain HTTP supports standard absolute-URI HTTP/1.x requests (currently HTTP/1.1) with fixed-length bodies. HTTP/2 and arbitrary upgrades are outside scope. Requests are never replayed after writing begins.
+[Windows acceptance matrix](#features) — On 2026-12-23 Windows retesting, Codex CLI, Antigravity CLI, Gemini CLI, Cursor IDE (including marketplace), and blank isolated Antigravity Desktop (`UseGlobalRules=false` with dynamic `--proxy-server`) established bidirectional tunnels through Relay with 0 sampled direct-7897 bypasses; full logged-in desktop chats, extension installs, Codex Desktop (MSIX), and Claude Desktop / Claude Code (excluded from testing) remain untested. Only the offline Gemini CLI 0.72.0 proxy component on Node 24.19.0 passed loopback temporary authentication. Other local processes may use unauthenticated desktop and shared listeners. Plain HTTP supports standard absolute-URI HTTP/1.x requests (currently HTTP/1.1) with fixed-length bodies. HTTP/2 and arbitrary upgrades are outside scope. Requests are never replayed after writing begins.
 
 Normal use leaves system proxies and persistent variables unchanged. Explicit repair needs selection, confirmation and an encrypted snapshot. Local usage scans skip message bodies. Bars show remaining quota, cycle time or estimated budget. Check capture time and reset separately. Unknown means insufficient evidence.
 
