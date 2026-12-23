@@ -114,8 +114,12 @@ public sealed class CredentialTests : IDisposable
             Assert.True((await handshake).GetProperty("success").GetBoolean());
 
             var bin = new DirectoryInfo(AppContext.BaseDirectory);
-            var exe = Path.GetFullPath(Path.Combine(bin.FullName, "../../../../../tools/YueLingRelay.EnvProbe/bin",
-                bin.Parent!.Name, "net10.0", "YueLingRelay.EnvProbe.exe"));
+            var sourceDir = Path.GetFullPath(Path.Combine(bin.FullName, "../../../../../tools/YueLingRelay.EnvProbe/bin",
+                bin.Parent!.Name, "net10.0"));
+            var probeDir = temp.CreateSubdirectory("probe");
+            foreach (var file in Directory.GetFiles(sourceDir, "YueLingRelay.EnvProbe.*"))
+                File.Copy(file, Path.Combine(probeDir.FullName, Path.GetFileName(file)));
+            var exe = Path.Combine(probeDir.FullName, "YueLingRelay.EnvProbe.exe");
             var probe = new Probe();
             var launch = new LaunchOrchestrator(bridge, probe, secrets);
             var app = new AppInstallation(InstallationKind.Custom, exe, new(false, true));

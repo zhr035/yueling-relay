@@ -6,6 +6,7 @@ using Xunit.Abstractions;
 using YueLingRelay.Core;
 using YueLingRelay.Platform.Windows;
 
+[Collection("Process probes")]
 public sealed class PlatformTests(ITestOutputHelper output)
 {
     [Theory]

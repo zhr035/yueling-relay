@@ -233,7 +233,11 @@ public sealed class ChannelTests : IDisposable
             Assert.True(bridge.Registry.NeedsApproval);
             Assert.Equal(CageState.Armed, cage.Status.State);
             Assert.Equal(CageTripReason.NetworkChanged, cage.Status.RecentEvents[0].Reason);
-            if (storm) await Task.Delay(20, Token);
+            if (storm)
+            {
+                if (i % 4 == 3) await Task.Delay(1, Token);
+                else await Task.Yield();
+            }
         }
         Assert.Equal(before, probe.Calls);
         using var denied = await Connect(bridge, true);
